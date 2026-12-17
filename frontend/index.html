@@ -1,0 +1,832 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="tet2027">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <title>Dịch Phim Live · Giáng Sinh &amp; Tết 2027 – Phụ đề &amp; Thuyết minh AI trực tiếp</title>
+  <meta name="description" content="Dán link video từ YouTube, Facebook, Bilibili, TikTok, Douyin… xem ngay với phụ đề song ngữ, tách nhạc nền AI, chọn giọng Nam, Nữ hoặc Tiếng AI trực tiếp.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;0,800;1,600&display=swap" rel="stylesheet">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <link rel="icon" type="image/png" href="./favicon.png?v=2027o">
+  <link rel="stylesheet" href="./styles.css?v=2027o">
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" defer></script>
+  <script src="./app.js?v=2027o" defer></script>
+</head>
+<body>
+  <!-- Lớp hiệu ứng tuyết pha lê / hoa mai hoa đào & pháo hoa lung linh (tắt hoàn toàn khi toàn màn hình) -->
+  <div class="aurora-wash" aria-hidden="true"></div>
+  <canvas id="festive-canvas" class="festive-canvas" aria-hidden="true"></canvas>
+
+  <!-- ============ TRANG TRÍ RIÊNG CHO CHỦ ĐỀ GIÁNG SINH 2027 ============ -->
+  <div class="festive-garland decor-noel" aria-hidden="true">
+    <svg class="garland-wire" viewBox="0 0 1440 72" preserveAspectRatio="none">
+      <!-- Dây thông xanh ánh kim & đèn cổ tích lung linh -->
+      <path d="M0,10 Q180,52 360,16 T720,20 T1080,16 T1440,12" fill="none" stroke="rgba(122,231,255,.32)" stroke-width="4.5" stroke-linecap="round"/>
+      <path d="M0,10 Q180,52 360,16 T720,20 T1080,16 T1440,12" fill="none" stroke="rgba(46,154,116,.68)" stroke-width="2.4" stroke-dasharray="6 4"/>
+      <g class="bulb-group">
+        <circle class="bulb nb1" cx="90" cy="24" r="4"/>
+        <circle class="bulb nb2" cx="180" cy="34" r="4.4"/>
+        <circle class="bulb nb3" cx="270" cy="29" r="3.6"/>
+        <circle class="bulb nb1" cx="360" cy="17" r="4.5"/>
+        <circle class="bulb nb2" cx="460" cy="32" r="3.8"/>
+        <circle class="bulb nb3" cx="560" cy="35" r="4.2"/>
+        <circle class="bulb nb1" cx="650" cy="26" r="3.6"/>
+        <circle class="bulb nb2" cx="720" cy="21" r="4.6"/>
+        <circle class="bulb nb3" cx="820" cy="33" r="3.8"/>
+        <circle class="bulb nb1" cx="920" cy="35" r="4.3"/>
+        <circle class="bulb nb2" cx="1010" cy="24" r="3.7"/>
+        <circle class="bulb nb3" cx="1080" cy="17" r="4.5"/>
+        <circle class="bulb nb1" cx="1180" cy="31" r="3.9"/>
+        <circle class="bulb nb2" cx="1280" cy="32" r="4.3"/>
+        <circle class="bulb nb3" cx="1370" cy="21" r="3.8"/>
+      </g>
+    </svg>
+    <!-- Quả châu pha lê Giáng Sinh trái -->
+    <div class="hanging-ornament ornament-left">
+      <svg viewBox="0 0 64 120" width="46" height="86">
+        <line x1="32" y1="0" x2="32" y2="28" stroke="#f8d568" stroke-width="1.8"/>
+        <rect x="25" y="26" width="14" height="7" rx="2.5" fill="#f8d568"/>
+        <circle cx="32" cy="60" r="24" fill="url(#noelBallL)" stroke="#f8e08e" stroke-width="1.5"/>
+        <!-- Bông tuyết ánh kim trên quả châu -->
+        <g stroke="#fff8df" stroke-width="1.4" stroke-linecap="round" opacity=".88">
+          <path d="M32 45v30M19 52.5l26 15M45 52.5l-26 15"/>
+        </g>
+        <circle cx="24" cy="50" r="5" fill="#fff" opacity=".28"/>
+        <path d="M22 92l10 14 10-14" fill="none" stroke="#7ae7ff" stroke-width="1.4" opacity=".6"/>
+        <circle cx="32" cy="108" r="3.2" fill="#f8d568"/>
+        <defs>
+          <radialGradient id="noelBallL" cx="35%" cy="30%" r="70%">
+            <stop offset="0%" stop-color="#ff6b7c"/>
+            <stop offset="55%" stop-color="#c6223c"/>
+            <stop offset="100%" stop-color="#5d0b1b"/>
+          </radialGradient>
+        </defs>
+      </svg>
+    </div>
+    <!-- Quả châu sao băng Giáng Sinh phải -->
+    <div class="hanging-ornament ornament-right">
+      <svg viewBox="0 0 64 120" width="46" height="86">
+        <line x1="32" y1="0" x2="32" y2="28" stroke="#f8d568" stroke-width="1.8"/>
+        <rect x="25" y="26" width="14" height="7" rx="2.5" fill="#f8d568"/>
+        <circle cx="32" cy="60" r="24" fill="url(#noelBallR)" stroke="#9beeff" stroke-width="1.5"/>
+        <text x="32" y="64" text-anchor="middle" fill="#fff6d4" font-size="11.5" font-weight="800" font-family="Be Vietnam Pro, sans-serif">2027</text>
+        <circle cx="23" cy="49" r="5.2" fill="#fff" opacity=".28"/>
+        <path d="M22 92l10 14 10-14" fill="none" stroke="#f8d568" stroke-width="1.4" opacity=".65"/>
+        <circle cx="32" cy="108" r="3.2" fill="#7ae7ff"/>
+        <defs>
+          <radialGradient id="noelBallR" cx="35%" cy="30%" r="70%">
+            <stop offset="0%" stop-color="#4ad8ff"/>
+            <stop offset="55%" stop-color="#176496"/>
+            <stop offset="100%" stop-color="#092746"/>
+          </radialGradient>
+        </defs>
+      </svg>
+    </div>
+  </div>
+
+  <!-- ============ TRANG TRÍ RIÊNG CHO CHỦ ĐỀ TẾT 2027 ============ -->
+  <div class="festive-garland decor-tet" aria-hidden="true">
+    <svg class="garland-wire" viewBox="0 0 1440 72" preserveAspectRatio="none">
+      <!-- Dải lụa vàng kim & đèn lồng nhỏ rực rỡ -->
+      <path d="M0,8 Q180,48 360,14 T720,18 T1080,14 T1440,10" fill="none" stroke="rgba(255,209,82,.48)" stroke-width="2.2"/>
+      <path d="M0,13 Q180,54 360,20 T720,24 T1080,20 T1440,15" fill="none" stroke="rgba(235,59,59,.38)" stroke-width="1.4"/>
+      <g class="bulb-group">
+        <circle class="bulb tb1" cx="110" cy="24" r="4.2"/>
+        <circle class="bulb tb2" cx="220" cy="31" r="4"/>
+        <circle class="bulb tb3" cx="360" cy="16" r="4.6"/>
+        <circle class="bulb tb1" cx="480" cy="30" r="4"/>
+        <circle class="bulb tb2" cx="600" cy="32" r="4.4"/>
+        <circle class="bulb tb3" cx="720" cy="19" r="4.8"/>
+        <circle class="bulb tb1" cx="840" cy="30" r="4"/>
+        <circle class="bulb tb2" cx="960" cy="32" r="4.3"/>
+        <circle class="bulb tb3" cx="1080" cy="16" r="4.6"/>
+        <circle class="bulb tb1" cx="1210" cy="29" r="4.1"/>
+        <circle class="bulb tb2" cx="1330" cy="25" r="4.2"/>
+      </g>
+    </svg>
+    <!-- Cành Hoa Mai Vàng góc trái + Đèn lồng đỏ cung đình -->
+    <div class="tet-branch branch-left">
+      <svg viewBox="0 0 170 96" width="150" height="84">
+        <path d="M-4,12 Q48,18 92,42 Q122,56 154,50" fill="none" stroke="#7d4a26" stroke-width="3.2" stroke-linecap="round"/>
+        <path d="M46,24 Q74,8 106,12" fill="none" stroke="#7d4a26" stroke-width="2" stroke-linecap="round"/>
+        <!-- Bông hoa mai vàng 5 cánh -->
+        <g transform="translate(52 24)">
+          <circle cx="0" cy="-6" r="4.6" fill="#ffd24c"/><circle cx="5.7" cy="-1.9" r="4.6" fill="#ffd24c"/>
+          <circle cx="3.5" cy="4.9" r="4.6" fill="#ffd24c"/><circle cx="-3.5" cy="4.9" r="4.6" fill="#ffd24c"/>
+          <circle cx="-5.7" cy="-1.9" r="4.6" fill="#ffd24c"/><circle cx="0" cy="0" r="2.8" fill="#d92b3a"/>
+        </g>
+        <g transform="translate(106 14) scale(.85)">
+          <circle cx="0" cy="-6" r="4.6" fill="#ffe17a"/><circle cx="5.7" cy="-1.9" r="4.6" fill="#ffe17a"/>
+          <circle cx="3.5" cy="4.9" r="4.6" fill="#ffe17a"/><circle cx="-3.5" cy="4.9" r="4.6" fill="#ffe17a"/>
+          <circle cx="-5.7" cy="-1.9" r="4.6" fill="#ffe17a"/><circle cx="0" cy="0" r="2.6" fill="#d92b3a"/>
+        </g>
+        <g transform="translate(132 50) scale(.92)">
+          <circle cx="0" cy="-6" r="4.6" fill="#ffd24c"/><circle cx="5.7" cy="-1.9" r="4.6" fill="#ffd24c"/>
+          <circle cx="3.5" cy="4.9" r="4.6" fill="#ffd24c"/><circle cx="-3.5" cy="4.9" r="4.6" fill="#ffd24c"/>
+          <circle cx="-5.7" cy="-1.9" r="4.6" fill="#ffd24c"/><circle cx="0" cy="0" r="2.6" fill="#d92b3a"/>
+        </g>
+        <circle cx="88" cy="41" r="3.4" fill="#ff9eb5"/>
+        <circle cx="152" cy="49" r="3.2" fill="#ffe17a"/>
+      </svg>
+    </div>
+    <div class="tet-branch branch-right">
+      <svg viewBox="0 0 170 96" width="150" height="84">
+        <path d="M174,12 Q122,18 78,42 Q48,56 16,50" fill="none" stroke="#7d4a26" stroke-width="3.2" stroke-linecap="round"/>
+        <path d="M124,24 Q96,8 64,12" fill="none" stroke="#7d4a26" stroke-width="2" stroke-linecap="round"/>
+        <!-- Bông hoa đào hồng 5 cánh -->
+        <g transform="translate(118 24)">
+          <circle cx="0" cy="-6" r="4.6" fill="#ff9bb5"/><circle cx="5.7" cy="-1.9" r="4.6" fill="#ff9bb5"/>
+          <circle cx="3.5" cy="4.9" r="4.6" fill="#ff9bb5"/><circle cx="-3.5" cy="4.9" r="4.6" fill="#ff9bb5"/>
+          <circle cx="-5.7" cy="-1.9" r="4.6" fill="#ff9bb5"/><circle cx="0" cy="0" r="2.8" fill="#ffd24c"/>
+        </g>
+        <g transform="translate(64 14) scale(.85)">
+          <circle cx="0" cy="-6" r="4.6" fill="#ffb3c6"/><circle cx="5.7" cy="-1.9" r="4.6" fill="#ffb3c6"/>
+          <circle cx="3.5" cy="4.9" r="4.6" fill="#ffb3c6"/><circle cx="-3.5" cy="4.9" r="4.6" fill="#ffb3c6"/>
+          <circle cx="-5.7" cy="-1.9" r="4.6" fill="#ffb3c6"/><circle cx="0" cy="0" r="2.6" fill="#ffd24c"/>
+        </g>
+        <g transform="translate(38 50) scale(.92)">
+          <circle cx="0" cy="-6" r="4.6" fill="#ff9bb5"/><circle cx="5.7" cy="-1.9" r="4.6" fill="#ff9bb5"/>
+          <circle cx="3.5" cy="4.9" r="4.6" fill="#ff9bb5"/><circle cx="-3.5" cy="4.9" r="4.6" fill="#ff9bb5"/>
+          <circle cx="-5.7" cy="-1.9" r="4.6" fill="#ff9bb5"/><circle cx="0" cy="0" r="2.6" fill="#ffd24c"/>
+        </g>
+        <circle cx="82" cy="41" r="3.4" fill="#ffd24c"/>
+        <circle cx="18" cy="49" r="3.2" fill="#ffb3c6"/>
+      </svg>
+    </div>
+    <div class="hanging-ornament ornament-left">
+      <svg viewBox="0 0 56 108" width="42" height="80">
+        <line x1="28" y1="0" x2="28" y2="18" stroke="#ffd24c" stroke-width="2"/>
+        <rect x="18" y="16" width="20" height="6" rx="2.5" fill="#ffd24c"/>
+        <ellipse cx="28" cy="45" rx="21" ry="23" fill="url(#lanGradL)" stroke="#ffdf7a" stroke-width="1.6"/>
+        <path d="M28,22 C18,32 18,58 28,68 M28,22 C38,32 38,58 28,68" fill="none" stroke="#ffdf7a" stroke-width="1.1" opacity=".7"/>
+        <text x="28" y="49" text-anchor="middle" fill="#fff0b8" font-size="12" font-weight="800" font-family="Be Vietnam Pro, sans-serif">TẾT</text>
+        <rect x="19" y="66" width="18" height="5.5" rx="2" fill="#ffd24c"/>
+        <circle cx="28" cy="76" r="3.2" fill="#ffd24c"/>
+        <path d="M24,78 L21,102 M28,79 L28,106 M32,78 L35,102" stroke="#ff5252" stroke-width="2" stroke-linecap="round"/>
+        <defs>
+          <radialGradient id="lanGradL" cx="42%" cy="35%" r="65%">
+            <stop offset="0%" stop-color="#ff5b4d"/>
+            <stop offset="65%" stop-color="#c41926"/>
+            <stop offset="100%" stop-color="#760b16"/>
+          </radialGradient>
+        </defs>
+      </svg>
+    </div>
+    <div class="hanging-ornament ornament-right">
+      <svg viewBox="0 0 56 108" width="42" height="80">
+        <line x1="28" y1="0" x2="28" y2="18" stroke="#ffd24c" stroke-width="2"/>
+        <rect x="18" y="16" width="20" height="6" rx="2.5" fill="#ffd24c"/>
+        <ellipse cx="28" cy="45" rx="21" ry="23" fill="url(#lanGradR)" stroke="#ffdf7a" stroke-width="1.6"/>
+        <path d="M28,22 C18,32 18,58 28,68 M28,22 C38,32 38,58 28,68" fill="none" stroke="#ffdf7a" stroke-width="1.1" opacity=".7"/>
+        <text x="28" y="49" text-anchor="middle" fill="#fff0b8" font-size="11.5" font-weight="800" font-family="Be Vietnam Pro, sans-serif">2027</text>
+        <rect x="19" y="66" width="18" height="5.5" rx="2" fill="#ffd24c"/>
+        <circle cx="28" cy="76" r="3.2" fill="#ffd24c"/>
+        <path d="M24,78 L21,102 M28,79 L28,106 M32,78 L35,102" stroke="#ff5252" stroke-width="2" stroke-linecap="round"/>
+        <defs>
+          <radialGradient id="lanGradR" cx="42%" cy="35%" r="65%">
+            <stop offset="0%" stop-color="#ff5b4d"/>
+            <stop offset="65%" stop-color="#c41926"/>
+            <stop offset="100%" stop-color="#760b16"/>
+          </radialGradient>
+        </defs>
+      </svg>
+    </div>
+  </div>
+
+  <header class="topbar">
+    <a href="./" class="brand" id="brand-link" aria-label="Dịch Phim Live – trang chủ">
+      <img class="brand-mark brand-logo" src="./logo.png?v=2027j" alt="Logo Đình Quân" width="40" height="40">
+      <span class="brand-text">
+        <span>Dịch Phim <em>Live</em></span>
+        <small class="season-mark" id="brand-season-mark">Xuân Đinh Mùi 2027</small>
+      </span>
+    </a>
+    <div class="topbar-right">
+      <div class="sys" id="sys-status" aria-live="polite"></div>
+      <div class="theme-switch" role="group" aria-label="Chọn giao diện Giáng Sinh 2027 hoặc Tết 2027">
+        <button type="button" class="theme-chip" id="theme-noel2027" data-theme-val="noel2027" title="Chủ đề Giáng Sinh 2027 lung linh tuyết rơi">❄ Giáng Sinh 2027</button>
+        <button type="button" class="theme-chip" id="theme-tet2027" data-theme-val="tet2027" title="Chủ đề Tết Đinh Mùi 2027 hoa mai pháo hoa">✦ Tết 2027</button>
+      </div>
+      <button class="btn btn-ghost btn-icon-label" id="fx-toggle-btn" type="button" aria-pressed="true" title="Bật hoặc tắt hiệu ứng tuyết rơi / hoa mai">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M4.9 6.5l14.2 11M19.1 6.5L4.9 17.5M12 5l2-2m-2 2-2-2m2 16 2 2m-2-2-2 2" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg>
+        <span id="fx-toggle-label">Hiệu ứng</span>
+      </button>
+      <button class="btn btn-ghost" id="open-config-btn" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5A3.5 3.5 0 1 0 12 8.5a3.5 3.5 0 0 0 0 7Zm7.4-2.5a7.6 7.6 0 0 0 .06-1 7.6 7.6 0 0 0-.06-1l2.05-1.6a.5.5 0 0 0 .12-.63l-1.94-3.36a.5.5 0 0 0-.6-.22l-2.42.97a7.3 7.3 0 0 0-1.73-1l-.37-2.57A.49.49 0 0 0 14.02 2h-3.88a.49.49 0 0 0-.48.41l-.37 2.57a7.3 7.3 0 0 0-1.73 1l-2.42-.97a.5.5 0 0 0-.6.22L2.6 8.59a.49.49 0 0 0 .12.63L4.77 10.8a7.6 7.6 0 0 0-.06 1c0 .34.02.67.06 1L2.72 14.4a.5.5 0 0 0-.12.63l1.94 3.36c.13.22.39.3.6.22l2.42-.97c.53.41 1.11.75 1.73 1l.37 2.57c.04.24.24.41.48.41h3.88c.24 0 .44-.17.48-.41l.37-2.57c.62-.25 1.2-.59 1.73-1l2.42.97c.22.09.47 0 .6-.22l1.94-3.36a.5.5 0 0 0-.12-.63L19.4 13Z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/></svg>
+        <span class="hide-xs">Cấu hình &amp; API</span>
+      </button>
+      <button class="btn btn-ghost" id="new-btn" type="button" hidden>Dịch video khác</button>
+      <!-- Menu 3 gạch bên phải: Tài khoản, Lịch sử xem & Thông tin tác giả -->
+      <button class="btn btn-ghost menu-btn" id="menu-btn" type="button" aria-label="Mở menu tài khoản, lịch sử xem và thông tin tác giả" aria-expanded="false" aria-controls="side-drawer">
+        <span class="menu-avatar" id="menu-user-dot" aria-hidden="true">K</span>
+        <svg class="hamburger-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 6.5h16M4 12h16M4 17.5h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <main>
+    <!-- ============ TRANG NHẬP LINK ============ -->
+    <section class="hero" id="hero">
+      <!-- Huy hiệu trang trí lung linh thay đổi toàn diện theo chủ đề Giáng Sinh 2027 / Tết 2027 -->
+      <div class="season-banner">
+        <div class="festive-ornament ornament-noel" aria-hidden="true">
+          <svg viewBox="0 0 280 34" width="240" height="30">
+            <path d="M10,17 L106,17 M174,17 L270,17" stroke="rgba(122,231,255,.45)" stroke-width="1.2" stroke-linecap="round"/>
+            <path d="M98,17 l-11,-7 m11,7 l-11,7 M182,17 l11,-7 m-11,7 l11,7" stroke="#4ed29f" stroke-width="1.8" stroke-linecap="round"/>
+            <circle cx="102" cy="17" r="2.6" fill="#e63956"/>
+            <circle cx="178" cy="17" r="2.6" fill="#e63956"/>
+            <g transform="translate(140 17)">
+              <polygon points="0,-13 3.2,-3.8 13,0 3.2,3.8 0,13 -3.2,3.8 -13,0 -3.2,-3.8" fill="#f8d568"/>
+              <circle cx="0" cy="0" r="3" fill="#fff8e0"/>
+            </g>
+          </svg>
+        </div>
+        <div class="festive-ornament ornament-tet" aria-hidden="true">
+          <svg viewBox="0 0 280 34" width="240" height="30">
+            <path d="M10,17 L106,17 M174,17 L270,17" stroke="rgba(255,210,76,.52)" stroke-width="1.2" stroke-linecap="round"/>
+            <circle cx="96" cy="17" r="3" fill="#ff8fab"/>
+            <circle cx="184" cy="17" r="3" fill="#ff8fab"/>
+            <g transform="translate(140 17)">
+              <circle cx="0" cy="-7" r="4.3" fill="#ffd24c"/>
+              <circle cx="6.7" cy="-2.2" r="4.3" fill="#ffd24c"/>
+              <circle cx="4.1" cy="5.7" r="4.3" fill="#ffd24c"/>
+              <circle cx="-4.1" cy="5.7" r="4.3" fill="#ffd24c"/>
+              <circle cx="-6.7" cy="-2.2" r="4.3" fill="#ffd24c"/>
+              <circle cx="0" cy="0" r="2.8" fill="#d92b3a"/>
+            </g>
+          </svg>
+        </div>
+        <div class="season-pill-row">
+          <span class="season-pill" id="season-badge">✦ Chúc Mừng Xuân Đinh Mùi 2027 ✦</span>
+          <div class="mobile-theme-switch" role="group" aria-label="Đổi chủ đề trên di động">
+            <button type="button" class="theme-chip" data-theme-val="noel2027">❄ Giáng Sinh 2027</button>
+            <button type="button" class="theme-chip" data-theme-val="tet2027">✦ Tết 2027</button>
+          </div>
+        </div>
+      </div>
+
+      <h1>Dán link phim.<br>Thưởng thức ngay bằng tiếng Việt.</h1>
+      <p class="lead" id="hero-lead">Rạp phim AI mùa Xuân Đinh Mùi 2027 — xem mượt mọi nền tảng YouTube, Facebook, Bilibili, TikTok, Douyin với phụ đề song ngữ, giọng Nam, Nữ hoặc Tiếng AI trực tiếp.</p>
+
+      <div class="notice" id="config-notice" hidden></div>
+
+      <form class="url-bar" id="url-form" autocomplete="off">
+        <svg class="url-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3.2-3.2a4.5 4.5 0 0 0-6.4-6.4l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3.2 3.2a4.5 4.5 0 0 0 6.4 6.4l1-1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <input id="url-input" type="text" required inputmode="url" spellcheck="false"
+               placeholder="Dán link hoặc nội dung chia sẻ từ YouTube, Facebook, Bilibili, TikTok, Douyin…"
+               aria-label="Link video">
+        <button class="btn btn-primary" id="submit-btn" type="submit">
+          <span class="btn-label">Dịch ngay</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </form>
+      <p class="platforms">YouTube · Facebook · Bilibili · TikTok · Douyin · Twitch · TED · Archive.org và hơn 1.000 nền tảng khác</p>
+
+      <div class="samples" aria-label="Video mẫu thử nhanh">
+        <span class="samples-label">Thử ngay:</span>
+        <button type="button" class="sample-chip" id="sample-ted"
+                data-url="https://www.ted.com/talks/matt_cutts_try_something_new_for_30_days">
+          TED Talk · Tiếng Anh (3 phút)
+        </button>
+        <button type="button" class="sample-chip" id="sample-tos"
+                data-url="https://archive.org/details/Tears-of-Steel">
+          Tears of Steel · Phim Sci-Fi (12 phút)
+        </button>
+        <button type="button" class="sample-chip" id="sample-sintel"
+                data-url="https://archive.org/details/Sintel">
+          Sintel · Hoạt hình giả tưởng (15 phút)
+        </button>
+      </div>
+
+      <!-- Thanh lịch sử xem nhanh ngay trên trang chủ (tự ẩn khi chưa có lịch sử) -->
+      <div class="recent-strip" id="recent-strip" hidden>
+        <div class="recent-head">
+          <span class="field-label">Tiếp tục xem gần đây</span>
+          <button type="button" class="link-btn-sm" id="open-history-from-hero">Xem tất cả lịch sử →</button>
+        </div>
+        <div class="recent-cards" id="recent-cards"></div>
+      </div>
+
+      <div class="settings" id="settings">
+        <div class="field field-wide">
+          <span class="field-label" id="lbl-voice">Chế độ giọng thuyết minh</span>
+          <div class="seg seg-5" role="radiogroup" aria-labelledby="lbl-voice" data-name="voice">
+            <button type="button" role="radio" data-value="auto" id="voice-auto" title="Kết hợp giọng Nam và Nữ theo từng nhân vật">Nam &amp; Nữ</button>
+            <button type="button" role="radio" data-value="female" id="voice-female">Giọng nữ</button>
+            <button type="button" role="radio" data-value="male" id="voice-male">Giọng nam</button>
+            <button type="button" role="radio" data-value="ai" id="voice-ai" title="Bộ giọng AI &amp; CapCut / TikTok">AI · CapCut</button>
+            <button type="button" role="radio" data-value="off" id="voice-off">Chỉ phụ đề</button>
+          </div>
+        </div>
+
+        <div class="field" id="field-female-voice">
+          <label class="field-label" for="female-voice">Giọng thuyết minh Nữ</label>
+          <div class="voice-pick-row">
+            <div class="select">
+              <select id="female-voice">
+                <option value="hoaimy">Hoài My · Chuẩn Việt (Mượt mà)</option>
+                <option value="hoaimy_soft">Hoài My · Dịu dàng, truyền cảm</option>
+                <option value="hoaimy_young">Hoài My · Trẻ trung, trong sáng</option>
+                <option value="ava_multi">Ava · Nữ biểu cảm tự nhiên</option>
+                <option value="emma_multi">Emma · Nữ đối thoại tươi vui</option>
+                <option value="thalita_multi">Thalita · Nữ trầm ấm, điện ảnh</option>
+              </select>
+            </div>
+            <button type="button" class="btn btn-ghost btn-preview" id="preview-female-btn" title="Nghe thử giọng nữ đã chọn">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6v12l10-6L8 6Z" fill="currentColor"/></svg>
+              <span>Nghe thử</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="field" id="field-male-voice">
+          <label class="field-label" for="male-voice">Giọng thuyết minh Nam</label>
+          <div class="voice-pick-row">
+            <div class="select">
+              <select id="male-voice">
+                <option value="namminh">Nam Minh · Chuẩn Việt (Thuyết minh)</option>
+                <option value="namminh_deep">Nam Minh · Trầm ấm, cổ trang</option>
+                <option value="namminh_young">Nam Minh · Trẻ trung, linh hoạt</option>
+                <option value="andrew_multi">Andrew · Nam ấm áp, kể chuyện</option>
+                <option value="brian_multi">Brian · Nam gần gũi, đời thường</option>
+                <option value="william_multi">William · Nam trầm lịch lãm</option>
+                <option value="hyunsu_multi">Hyunsu · Nam phim Hàn mượt mà</option>
+              </select>
+            </div>
+            <button type="button" class="btn btn-ghost btn-preview" id="preview-male-btn" title="Nghe thử giọng nam đã chọn">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6v12l10-6L8 6Z" fill="currentColor"/></svg>
+              <span>Nghe thử</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="field" id="field-ai-voice">
+          <label class="field-label" for="ai-voice">Giọng thuyết minh AI &amp; CapCut</label>
+          <div class="voice-pick-row">
+            <div class="select">
+              <select id="ai-voice">
+                <option value="capcut_google">CapCut · Chị Google (Huyền thoại TikTok)</option>
+                <option value="ai_review">CapCut · Review Phim Hot (Nam tốc độ, cuốn)</option>
+                <option value="capcut_sweet">CapCut · Cô Gái Ngọt Ngào (Nữ dịu dàng)</option>
+                <option value="capcut_energetic">CapCut · Cô Nàng Hoạt Bát (Nữ năng động)</option>
+                <option value="capcut_warm_guy">CapCut · Chàng Trai Ấm Áp (Nam ngôn tình)</option>
+                <option value="capcut_funny">CapCut · Thanh Niên Hài Hước (Nam lầy lội)</option>
+                <option value="capcut_chibi">CapCut · Em Bé Dễ Thương (Bé gái / Chibi)</option>
+                <option value="capcut_cartoon">CapCut · Sóc Chuột / Hoạt Hình (Vui nhộn)</option>
+                <option value="capcut_mystery">CapCut · Kể Chuyện Đêm Khuya (Trầm ma mị)</option>
+                <option value="ai_studio">CapCut · MC Phòng Thu Nữ (Tin tức sắc nét)</option>
+                <option value="ai_multilingual">CapCut · AI Đa Vai Siêu Mượt (Tự phân Nam/Nữ)</option>
+                <option value="ai_digital">CapCut · Robot / Kỹ Thuật Số (Sci-Fi)</option>
+              </select>
+            </div>
+            <button type="button" class="btn btn-ghost btn-preview" id="preview-ai-btn" title="Nghe thử giọng AI &amp; CapCut đã chọn">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6v12l10-6L8 6Z" fill="currentColor"/></svg>
+              <span>Nghe thử</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="field" id="field-style">
+          <span class="field-label" id="lbl-style">Phong cách đọc</span>
+          <div class="seg" role="radiogroup" aria-labelledby="lbl-style" data-name="dub_style">
+            <button type="button" role="radio" data-value="natural" id="style-natural">Theo lời gốc</button>
+            <button type="button" role="radio" data-value="cinema" id="style-cinema">Phim rạp ấm</button>
+            <button type="button" role="radio" data-value="lively" id="style-lively">Sôi động</button>
+          </div>
+        </div>
+
+        <div class="field" id="field-audio">
+          <span class="field-label" id="lbl-audio">Xử lý âm thanh gốc</span>
+          <div class="seg" role="radiogroup" aria-labelledby="lbl-audio" data-name="audio_mode">
+            <button type="button" role="radio" data-value="separate" id="audio-separate">Tách giọng AI</button>
+            <button type="button" role="radio" data-value="duck" id="audio-duck">Giảm nhỏ</button>
+            <button type="button" role="radio" data-value="mute" id="audio-mute">Tắt hẳn</button>
+          </div>
+        </div>
+
+        <div class="field field-split">
+          <div class="field">
+            <span class="field-label" id="lbl-chunk">Độ dài mỗi đoạn</span>
+            <div class="seg" role="radiogroup" aria-labelledby="lbl-chunk" data-name="chunk_seconds">
+              <button type="button" role="radio" data-value="10" id="chunk-10">10s</button>
+              <button type="button" role="radio" data-value="15" id="chunk-15">15s</button>
+              <button type="button" role="radio" data-value="20" id="chunk-20">20s</button>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="target-lang">Dịch sang</label>
+            <div class="select">
+              <select id="target-lang">
+                <option value="vi">Tiếng Việt</option>
+                <option value="en">English</option>
+                <option value="zh">中文</option>
+                <option value="ja">日本語</option>
+                <option value="ko">한국어</option>
+                <option value="th">ไทย</option>
+                <option value="id">Bahasa Indonesia</option>
+                <option value="fr">Français</option>
+                <option value="es">Español</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <p class="settings-hint" id="settings-hint"></p>
+      </div>
+
+      <ol class="steps" aria-label="Cách hoạt động">
+        <li><b>01</b><span>Bắt luồng đa nền tảng: YouTube, Facebook, Bilibili, TikTok &amp; Douyin</span></li>
+        <li><b>02</b><span>AI nghe trọn 100% lời thoại, bắt cảm xúc và dịch uyển chuyển</span></li>
+        <li><b>03</b><span>Demucs tách giọng gốc, giữ trọn nhạc nền và hiệu ứng rạp phim</span></li>
+        <li><b>04</b><span>Đổi giọng Nam, Nữ hoặc Tiếng AI trực tiếp ngay trong lúc đang xem</span></li>
+      </ol>
+    </section>
+
+    <!-- ============ TRANG XEM ============ -->
+    <section class="watch" id="watch" hidden>
+      <div class="stage">
+        <div class="player" id="player-wrap">
+          <video id="video" playsinline webkit-playsinline preload="auto" controls disablePictureInPicture></video>
+          <div class="yt-host" id="yt-player-host" hidden></div>
+          <div class="subs" id="sub-overlay" aria-live="off">
+            <p class="sub-orig" id="sub-orig"></p>
+            <p class="sub-tr" id="sub-tr"></p>
+          </div>
+          <div class="player-status" id="player-status">
+            <div class="spinner" id="status-spinner" aria-hidden="true"></div>
+            <strong id="status-title">Đang chuẩn bị…</strong>
+            <span id="status-detail"></span>
+            <div class="progress" id="status-progress"><i id="status-bar"></i></div>
+            <div class="status-actions">
+              <button class="btn btn-primary" id="play-btn" type="button" hidden>Bắt đầu xem</button>
+              <button class="btn btn-primary" id="resume-job-btn" type="button" hidden>Dịch tiếp video này</button>
+              <button class="btn btn-ghost" id="retry-btn" type="button" hidden>Thử lại</button>
+              <button class="btn btn-ghost" id="error-cookies-btn" type="button" hidden>Nhập Cookies / API Key</button>
+              <button class="btn btn-ghost" id="status-home-btn" type="button" hidden>Về trang chủ</button>
+            </div>
+          </div>
+          <button class="audio-unlock-pill" id="audio-unlock-btn" type="button" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4V9Zm12 .5a4.5 4.5 0 0 1 0 5M18.8 7a8 8 0 0 1 0 10" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>Chạm để bật tiếng thuyết minh</span>
+          </button>
+          <div class="player-tools" id="player-tools">
+            <button class="overlay-btn" id="fs-rotate-btn" type="button" aria-label="Xoay ngang màn hình" title="Xoay ngang video (dành cho điện thoại)" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V6a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-3M4 14h8a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span id="fs-rotate-label">Xoay ngang</span>
+            </button>
+            <button class="overlay-btn" id="fs-mixer-btn" type="button" aria-label="Tuỳ chỉnh âm lượng" aria-expanded="false" title="Tuỳ chỉnh âm lượng thuyết minh &amp; gốc">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h4l5-4v16l-5-4H4V8Zm12.5.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>Âm lượng</span>
+            </button>
+            <button class="overlay-btn fs-btn" id="fs-btn" type="button" aria-label="Toàn màn hình (F)" title="Toàn màn hình (F)">
+              <svg id="fs-icon-enter" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <svg id="fs-icon-exit" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span id="fs-btn-label">Toàn màn hình</span>
+            </button>
+          </div>
+          <div class="fs-mixer-pop" id="fs-mixer-pop" hidden>
+            <div class="fs-vol-row">
+              <label for="fs-dub-vol">Thuyết minh</label>
+              <input type="range" id="fs-dub-vol" min="0" max="200" step="5" value="120">
+              <output id="fs-dub-val" for="fs-dub-vol">120%</output>
+            </div>
+            <div class="fs-vol-row">
+              <label for="fs-orig-vol">Âm thanh gốc</label>
+              <input type="range" id="fs-orig-vol" min="0" max="100" step="5" value="35">
+              <output id="fs-orig-val" for="fs-orig-vol">35%</output>
+            </div>
+          </div>
+        </div>
+
+        <div class="meta">
+          <div class="meta-text">
+            <h2 id="video-title">…</h2>
+            <p id="video-sub"></p>
+          </div>
+          <div class="meta-actions">
+            <a class="btn btn-ghost" id="download-btn" href="#" download>Tải phụ đề .srt</a>
+            <button class="btn btn-ghost btn-danger" id="stop-btn" type="button">Dừng dịch</button>
+          </div>
+        </div>
+
+        <!-- Bộ chỉnh âm lượng thuyết minh & âm thanh gốc -->
+        <div class="mixer-bar" aria-label="Điều chỉnh âm lượng thuyết minh và âm thanh gốc">
+          <div class="vol-control">
+            <button type="button" class="vol-btn" id="dub-mute-btn" aria-label="Bật hoặc tắt tiếng thuyết minh" title="Bật/tắt thuyết minh">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Zm-6 8a6 6 0 0 0 12 0M12 17v4m-3 0h6" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <label class="field-label" for="dub-vol">Thuyết minh</label>
+            <input type="range" id="dub-vol" min="0" max="200" step="5" value="120">
+            <output class="vol-val" id="dub-vol-val" for="dub-vol">120%</output>
+          </div>
+          <div class="vol-control">
+            <button type="button" class="vol-btn" id="orig-mute-btn" aria-label="Bật hoặc tắt âm thanh gốc" title="Bật/tắt âm thanh gốc">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4V9Zm12 .5a4.5 4.5 0 0 1 0 5M18.8 7a8 8 0 0 1 0 10" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <label class="field-label" for="orig-vol">Âm thanh gốc</label>
+            <input type="range" id="orig-vol" min="0" max="100" step="5" value="35">
+            <output class="vol-val" id="orig-vol-val" for="orig-vol">35%</output>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm mixer-fs-btn" id="toolbar-fs-btn" title="Toàn màn hình (F)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span id="toolbar-fs-label">Toàn màn hình</span>
+          </button>
+        </div>
+
+        <!-- Chọn người thuyết minh & Tiếng AI trực tiếp ngay khi đang xem -->
+        <div class="watch-voice-bar" id="watch-voice-bar" aria-label="Đổi giọng thuyết minh trực tiếp">
+          <div class="wvb-top">
+            <span class="field-label">Đổi giọng thuyết minh trực tiếp</span>
+            <span class="live-voice-pill" id="live-voice-status">Sẵn sàng</span>
+          </div>
+          <div class="seg seg-5" role="radiogroup" aria-label="Chọn chế độ giọng khi đang xem" data-watch-seg="voice">
+            <button type="button" role="radio" data-value="auto" id="wvoice-auto">Nam &amp; Nữ</button>
+            <button type="button" role="radio" data-value="female" id="wvoice-female">Giọng nữ</button>
+            <button type="button" role="radio" data-value="male" id="wvoice-male">Giọng nam</button>
+            <button type="button" role="radio" data-value="ai" id="wvoice-ai">AI · CapCut</button>
+            <button type="button" role="radio" data-value="off" id="wvoice-off">Tắt giọng</button>
+          </div>
+          <div class="wvb-selects">
+            <div class="wvb-slot" id="wslot-female">
+              <label class="field-label" for="watch-female-voice">Giọng Nữ</label>
+              <div class="select select-sm">
+                <select id="watch-female-voice">
+                  <option value="hoaimy">Hoài My · Chuẩn Việt</option>
+                  <option value="hoaimy_soft">Hoài My · Dịu dàng</option>
+                  <option value="hoaimy_young">Hoài My · Trẻ trung</option>
+                  <option value="ava_multi">Ava · Biểu cảm</option>
+                  <option value="emma_multi">Emma · Tươi vui</option>
+                  <option value="thalita_multi">Thalita · Trầm ấm</option>
+                </select>
+              </div>
+            </div>
+            <div class="wvb-slot" id="wslot-male">
+              <label class="field-label" for="watch-male-voice">Giọng Nam</label>
+              <div class="select select-sm">
+                <select id="watch-male-voice">
+                  <option value="namminh">Nam Minh · Chuẩn Việt</option>
+                  <option value="namminh_deep">Nam Minh · Trầm ấm</option>
+                  <option value="namminh_young">Nam Minh · Trẻ trung</option>
+                  <option value="andrew_multi">Andrew · Kể chuyện</option>
+                  <option value="brian_multi">Brian · Đời thường</option>
+                  <option value="william_multi">William · Lịch lãm</option>
+                  <option value="hyunsu_multi">Hyunsu · Phim Hàn</option>
+                </select>
+              </div>
+            </div>
+            <div class="wvb-slot" id="wslot-ai">
+              <label class="field-label" for="watch-ai-voice">Giọng AI &amp; CapCut</label>
+              <div class="select select-sm">
+                <select id="watch-ai-voice">
+                  <option value="capcut_google">CapCut · Chị Google (TikTok)</option>
+                  <option value="ai_review">CapCut · Review Phim Hot</option>
+                  <option value="capcut_sweet">CapCut · Cô Gái Ngọt Ngào</option>
+                  <option value="capcut_energetic">CapCut · Cô Nàng Hoạt Bát</option>
+                  <option value="capcut_warm_guy">CapCut · Chàng Trai Ấm Áp</option>
+                  <option value="capcut_funny">CapCut · Thanh Niên Hài Hước</option>
+                  <option value="capcut_chibi">CapCut · Em Bé Dễ Thương</option>
+                  <option value="capcut_cartoon">CapCut · Sóc Chuột Hoạt Hình</option>
+                  <option value="capcut_mystery">CapCut · Đêm Khuya Ma Mị</option>
+                  <option value="ai_studio">CapCut · MC Phòng Thu Nữ</option>
+                  <option value="ai_multilingual">CapCut · AI Đa Vai Siêu Mượt</option>
+                  <option value="ai_digital">CapCut · Robot Kỹ Thuật Số</option>
+                </select>
+              </div>
+            </div>
+            <div class="wvb-slot" id="wslot-style">
+              <label class="field-label" for="watch-dub-style">Phong cách</label>
+              <div class="select select-sm">
+                <select id="watch-dub-style">
+                  <option value="natural">Theo lời gốc</option>
+                  <option value="cinema">Phim rạp ấm</option>
+                  <option value="lively">Sôi động / Anime</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="field inline">
+            <span class="field-label" id="lbl-sub">Phụ đề</span>
+            <div class="seg seg-sm" role="radiogroup" aria-labelledby="lbl-sub" data-name="sub_mode">
+              <button type="button" role="radio" data-value="both" id="sub-both">Song ngữ</button>
+              <button type="button" role="radio" data-value="tr" id="sub-tr-only">Bản dịch</button>
+              <button type="button" role="radio" data-value="orig" id="sub-orig-only">Bản gốc</button>
+              <button type="button" role="radio" data-value="off" id="sub-off">Tắt</button>
+            </div>
+          </div>
+          <div class="field inline">
+            <label class="field-label" for="sub-size">Cỡ chữ</label>
+            <input type="range" id="sub-size" min="70" max="160" step="5" value="100">
+          </div>
+          <span class="kbd-hint">Phím tắt: <kbd>Space</kbd> phát/dừng · <kbd>S</kbd> đổi phụ đề · <kbd>F</kbd> toàn màn hình</span>
+        </div>
+      </div>
+
+      <aside class="side">
+        <div class="stats">
+          <div><span>Đã dịch</span><b id="stat-done">0:00</b></div>
+          <div><span>Tốc độ xử lý</span><b id="stat-speed">–</b></div>
+          <div><span>Đệm phía trước</span><b id="stat-buffer">–</b></div>
+        </div>
+        <div class="transcript-head">
+          <h3>Lời thoại <small id="cue-count"></small></h3>
+          <label class="toggle" for="autoscroll"><input type="checkbox" id="autoscroll" checked><span>Tự cuộn</span></label>
+        </div>
+        <ol class="transcript" id="transcript">
+          <li class="empty" id="transcript-empty">Lời thoại sẽ xuất hiện ở đây khi các đoạn đầu tiên được dịch xong.</li>
+        </ol>
+        <details class="logs">
+          <summary>Nhật ký xử lý</summary>
+          <ul id="logs"></ul>
+        </details>
+      </aside>
+    </section>
+  </main>
+
+  <!-- ============ NGĂN KÉO MENU BÊN PHẢI (TÀI KHOẢN · LỊCH SỬ XEM · TÁC GIẢ) ============ -->
+  <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+  <aside class="drawer" id="side-drawer" aria-label="Menu tiện ích" aria-hidden="true" hidden>
+    <div class="drawer-head">
+      <div class="drawer-user-summary">
+        <span class="drawer-avatar" id="drawer-avatar">K</span>
+        <div class="drawer-user-text">
+          <strong id="drawer-user-name">Chế độ Khách</strong>
+          <small id="drawer-user-sub">Dùng miễn phí, không cần tài khoản</small>
+        </div>
+      </div>
+      <button type="button" class="icon-btn" id="close-drawer-btn" aria-label="Đóng menu">✕</button>
+    </div>
+
+    <div class="drawer-tabs" role="tablist" aria-label="Mục trong menu">
+      <button type="button" role="tab" id="dtab-history" data-dtab="history" aria-selected="true">
+        Lịch sử <span class="tab-count" id="history-count-badge">0</span>
+      </button>
+      <button type="button" role="tab" id="dtab-account" data-dtab="account" aria-selected="false">
+        Tài khoản
+      </button>
+      <button type="button" role="tab" id="dtab-author" data-dtab="author" aria-selected="false">
+        Tác giả
+      </button>
+    </div>
+
+    <div class="drawer-body">
+      <!-- Panel 1: Lịch sử xem & dịch -->
+      <section class="dpanel" id="dpanel-history" role="tabpanel" aria-labelledby="dtab-history">
+        <div class="dpanel-head">
+          <h4>Video đã dịch &amp; đang xem</h4>
+          <button type="button" class="link-btn-sm danger" id="clear-history-btn" hidden>Xoá tất cả</button>
+        </div>
+        <p class="dpanel-note">Mọi video bạn dịch đều tự lưu mốc thời gian. Tải lại trang hay đổi thiết lập sẽ không bị mất video.</p>
+        <ul class="history-list" id="history-list">
+          <li class="history-empty">Chưa có lịch sử xem. Hãy dán một link phim để bắt đầu dịch!</li>
+        </ul>
+      </section>
+
+      <!-- Panel 2: Tài khoản hoặc dùng dạng Khách -->
+      <section class="dpanel" id="dpanel-account" role="tabpanel" aria-labelledby="dtab-account" hidden>
+        <div id="account-logged-in" hidden>
+          <div class="profile-card">
+            <div class="profile-badge" id="profile-avatar-lg">Q</div>
+            <div class="profile-info">
+              <strong id="profile-display-name">Người dùng</strong>
+              <span id="profile-username">@username</span>
+              <small>Lịch sử xem đang tự động đồng bộ vào tài khoản này.</small>
+            </div>
+          </div>
+          <button type="button" class="btn btn-ghost btn-block" id="logout-btn">Đăng xuất (chuyển sang chế độ Khách)</button>
+        </div>
+
+        <div id="account-guest-box">
+          <div class="guest-banner">
+            <strong>Đang dùng ở chế độ Khách</strong>
+            <p>Bạn có thể sử dụng toàn bộ tính năng mà không cần tạo tài khoản. Hoặc tạo tài khoản miễn phí bên dưới để đồng bộ lịch sử xem giữa nhiều thiết bị.</p>
+          </div>
+
+          <div class="seg auth-mode-seg" role="tablist" aria-label="Chọn đăng nhập hoặc tạo tài khoản">
+            <button type="button" role="tab" id="auth-mode-register" data-auth-mode="register" aria-selected="true">Tạo tài khoản</button>
+            <button type="button" role="tab" id="auth-mode-login" data-auth-mode="login" aria-selected="false">Đăng nhập</button>
+          </div>
+
+          <form class="auth-form" id="auth-form" autocomplete="on">
+            <div class="field" id="auth-display-wrap">
+              <label class="field-label" for="auth-display-name">Tên hiển thị</label>
+              <input class="text-input" type="text" id="auth-display-name" maxlength="40" placeholder="VD: Minh Quân">
+            </div>
+            <div class="field">
+              <label class="field-label" for="auth-username">Tên đăng nhập</label>
+              <input class="text-input" type="text" id="auth-username" required minlength="3" maxlength="32" autocomplete="username" placeholder="Chỉ gồm chữ, số, dấu _ hoặc -">
+            </div>
+            <div class="field">
+              <label class="field-label" for="auth-password">Mật khẩu</label>
+              <input class="text-input" type="password" id="auth-password" required minlength="4" maxlength="128" autocomplete="current-password" placeholder="Tối thiểu 4 ký tự">
+            </div>
+            <p class="auth-msg" id="auth-msg" hidden></p>
+            <button type="submit" class="btn btn-primary btn-block" id="auth-submit-btn">Tạo tài khoản mới</button>
+            <button type="button" class="btn btn-ghost btn-block" id="use-guest-btn">Tiếp tục không cần tài khoản (Khách)</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- Panel 3: Thông tin tác giả trang web -->
+      <section class="dpanel" id="dpanel-author" role="tabpanel" aria-labelledby="dtab-author" hidden>
+        <div class="author-card">
+          <div class="author-crest"><img src="./logo.png?v=2027j" alt="Logo Nguyễn Đình Quân"></div>
+          <span class="author-kicker">Tác giả trang web</span>
+          <h3 class="author-name">Nguyễn Đình Quân</h3>
+          <p class="author-bio">Người xây dựng &amp; phát triển <b>Dịch Phim Live</b> — nền tảng dịch phụ đề song ngữ, tách nhạc nền và thuyết minh AI thời gian thực phiên bản Giáng Sinh &amp; Xuân Đinh Mùi 2027.</p>
+          <a class="author-fb-link" id="author-fb-link" href="https://facebook.com/dquan169" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 9h3V6h-3c-2.2 0-4 1.8-4 4v2H8v3h2v6h3v-6h3l1-3h-4v-2c0-.6.4-1 1-1Z" fill="currentColor"/></svg>
+            <span>Facebook: <b>Facebook.com/dquan169</b></span>
+          </a>
+        </div>
+
+        <div class="drawer-quick-block">
+          <span class="field-label">Chọn diện mạo lễ hội 2027</span>
+          <div class="drawer-theme-row">
+            <button type="button" class="theme-chip" data-theme-val="noel2027">❄ Giáng Sinh 2027</button>
+            <button type="button" class="theme-chip" data-theme-val="tet2027">✦ Tết 2027</button>
+          </div>
+          <button type="button" class="btn btn-ghost btn-block" id="drawer-open-config-btn">Mở Cấu hình Gemini AI &amp; Máy chủ 24/7</button>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <!-- ============ HỘP THOẠI CẤU HÌNH API KEY, MÁY CHỦ 24/7 & COOKIES ============ -->
+  <dialog class="modal" id="config-modal" aria-labelledby="modal-title">
+    <form class="modal-card" id="config-form">
+      <div class="modal-head">
+        <div>
+          <h2 id="modal-title">Cấu hình Gemini AI, Máy chủ &amp; Cookies</h2>
+          <p>Khoá API được lưu vĩnh viễn trên thiết bị của bạn và tự động đồng bộ lại máy chủ mỗi khi kết nối.</p>
+        </div>
+        <button type="button" class="icon-btn" id="close-config-btn" aria-label="Đóng">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="field">
+          <div class="field-row">
+            <label class="field-label" for="cfg-gemini-key">Gemini API Key (Tự lưu vĩnh viễn)</label>
+            <span class="status-tag" id="cfg-key-badge">Chưa cấu hình</span>
+          </div>
+          <input class="text-input" type="password" id="cfg-gemini-key" autocomplete="off"
+                 placeholder="Nhập GEMINI_API_KEY mới (để trống nếu giữ nguyên khoá đã lưu)">
+          <small class="help-text">Chỉ cần nhập 1 lần duy nhất — khoá sẽ được lưu cố định trên trình duyệt lẫn máy chủ và tự động gửi kèm khi dịch phim.</small>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="cfg-gemini-model">Mô hình Gemini ưu tiên</label>
+          <div class="select">
+            <select id="cfg-gemini-model">
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Nhanh, tiết kiệm hạn mức, khuyên dùng)</option>
+              <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Dự phòng siêu nhanh)</option>
+              <option value="gemini-3.5-flash">gemini-3.5-flash (Dịch phim nhiều nhân vật chuyên sâu)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-row">
+            <label class="field-label" for="cfg-api-base">Địa chỉ máy chủ xử lý 24/7 (Render / Koyeb / VPS)</label>
+            <span class="status-tag" id="cfg-server-badge">Tự động</span>
+          </div>
+          <input class="text-input" type="url" id="cfg-api-base" autocomplete="off"
+                 placeholder="Để trống để tự động kết nối · Hoặc dán link Render / Koyeb / VPS riêng">
+          <small class="help-text">Khi triển khai backend miễn phí lên Render hoặc Koyeb từ GitHub, dán đường dẫn HTTPS của bạn vào đây để chạy 24/7 mãi mãi.</small>
+        </div>
+
+        <div class="field">
+          <div class="field-row">
+            <label class="field-label" for="cfg-cookies-text">Cookies trình duyệt (Netscape cookies.txt)</label>
+            <span class="status-tag" id="cfg-cookies-badge">Chưa có</span>
+          </div>
+          <div class="cookie-tools">
+            <label class="btn btn-ghost btn-sm" for="cfg-cookies-file">Chọn file cookies.txt</label>
+            <input type="file" id="cfg-cookies-file" accept=".txt" hidden>
+            <button type="button" class="btn btn-ghost btn-sm" id="clear-cookies-btn">Xoá cookies</button>
+          </div>
+          <textarea class="text-area" id="cfg-cookies-text" rows="4" spellcheck="false"
+                    placeholder="# Netscape HTTP Cookie File&#10;# Tuỳ chọn nâng cao nếu cần xem video riêng tư yêu cầu đăng nhập…"></textarea>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" id="clear-key-btn">Xoá khoá đã lưu</button>
+        <div class="modal-foot-right">
+          <button type="button" class="btn btn-ghost" id="cancel-config-btn">Đóng</button>
+          <button type="submit" class="btn btn-primary" id="save-config-btn">Lưu vĩnh viễn</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <footer class="foot">
+    <span id="foot-greeting">Chúc Mừng Năm Mới · Xuân Đinh Mùi 2027</span> · Dịch Phim Live AI bởi <b>Nguyễn Đình Quân</b> · <a class="foot-link" href="https://facebook.com/dquan169" target="_blank" rel="noopener noreferrer">Facebook.com/dquan169</a>
+  </footer>
+</body>
+</html>

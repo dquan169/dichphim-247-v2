@@ -1,0 +1,11 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+yt-dlp[default]>=2026.12.12
+google-genai>=1.0
+faster-whisper>=1.0
+httpx>=0.27
+edge-tts>=7.0
+numpy>=1.26
+# Tách giọng AI khỏi nhạc nền (Demucs - Meta AI). Bản CPU:
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+#   pip install demucs

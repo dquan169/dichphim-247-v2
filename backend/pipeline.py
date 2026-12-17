@@ -1,0 +1,938 @@
+"""Pipeline xử lý trực tiếp: luồng nguồn (có dự phòng yt-dlp pipe cho YouTube/FB/TikTok)
+→ cắt đoạn → dịch AI → (Tách giọng Demucs ‖ Edge TTS) → xuất 2 kênh nền & thuyết minh
+→ lưu trạng thái ra đĩa & hỗ trợ đổi giọng thuyết minh trực tiếp khi đang xem.
+"""
+import asyncio
+import hashlib
+import json
+import logging
+import math
+import os
+import shutil
+import signal
+import time
+import uuid
+from collections import deque
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import numpy as np
+
+from . import config, media, separation, translator, tts
+from .resolver import resolve
+
+log = logging.getLogger("dichphim.job")
+SR = media.SR
+
+
+@dataclass
+class JobOptions:
+    target_lang: str = "vi"
+    voice: str = "auto"           # auto (nam & nữ) | female | male | ai | off (chỉ phụ đề)
+    audio_mode: str = "separate"  # separate (tách giọng AI) | duck (giảm nhỏ) | mute (tắt tiếng gốc)
+    chunk_seconds: int = 15
+    engine: str = "auto"          # auto (ưu tiên Gemini) | gemini | free
+    female_voice: str = "hoaimy"
+    male_voice: str = "namminh"
+    ai_voice: str = "ai_review"
+    dub_style: str = "natural"    # natural | cinema | lively
+
+    def normalize(self) -> "JobOptions":
+        if self.target_lang not in tts.VOICES:
+            self.target_lang = "vi"
+        if self.voice not in ("auto", "female", "male", "ai", "off"):
+            self.voice = "auto"
+        if self.audio_mode not in ("separate", "duck", "mute"):
+            self.audio_mode = "separate"
+        if self.engine not in ("auto", "gemini", "free"):
+            self.engine = "auto"
+        if self.female_voice not in tts.VOICE_PRESETS or tts.VOICE_PRESETS[self.female_voice]["gender"] != "female":
+            self.female_voice = "hoaimy"
+        if self.male_voice not in tts.VOICE_PRESETS or tts.VOICE_PRESETS[self.male_voice]["gender"] != "male":
+            self.male_voice = "namminh"
+        if self.ai_voice not in tts.VOICE_PRESETS or tts.VOICE_PRESETS[self.ai_voice]["gender"] != "ai":
+            self.ai_voice = "ai_review"
+        if self.dub_style not in tts.DUB_STYLES:
+            self.dub_style = "natural"
+        self.chunk_seconds = int(min(30, max(6, self.chunk_seconds)))
+        return self
+
+    def voice_sig(self) -> str:
+        raw = f"{self.target_lang}|{self.voice}|{self.female_voice}|{self.male_voice}|{self.ai_voice}|{self.dub_style}"
+        return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10]
+
+
+class Job:
+    def __init__(self, url: str, opts: JobOptions, job_id: str | None = None, restored: bool = False):
+        self.id = job_id or uuid.uuid4().hex[:10]
+        self.url = url
+        self.opts = opts.normalize()
+        self.dir = config.DATA_DIR / self.id
+        self.raw_dir, self.out_dir = self.dir / "raw", self.dir / "out"
+        self.raw_dir.mkdir(parents=True, exist_ok=True)
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        self.status = "done" if restored else "resolving"
+        self.message = "Đã lưu" if restored else "Đang lấy link video từ nền tảng…"
+        self.info: dict = {}
+        self.error = self.warning = None
+        self.language = None
+        self.active_engine = "gemini" if (self.opts.engine == "gemini" or (self.opts.engine == "auto" and config.get_gemini_key())) else "whisper"
+        self.player_mode = "hls"  # "hls" | "youtube" (Gemini Native YouTube + trình phát YouTube HD chính thức)
+        self.youtube_id: str | None = None
+        self.cues: list[dict] = []
+        self.segments: list[dict] = []
+        self.ready: set[int] = set()
+        self.published = 0
+        self.logs: deque = deque(maxlen=80)
+        self.context: deque = deque(maxlen=8)
+        self.created = time.time()
+        self.t_first = None
+        self.processed_seconds = 0.0
+        self.stopped = restored
+        self.proc = None
+        self.pipe_proc = None
+        self.proc_paused = False
+        self.tasks: set[asyncio.Task] = set()
+        self.redub_task: asyncio.Task | None = None
+        self.voice_generation = 1
+        self.sem = asyncio.Semaphore(config.CONCURRENCY)
+        self.ffmpeg_err = ""
+        self.use_demucs = (self.opts.voice != "off" and self.opts.audio_mode == "separate"
+                           and separation.available())
+        if not restored:
+            self.write_playlist()
+
+    # ---------- lưu & khôi phục trạng thái bền vững trên đĩa ----------
+    def save_snapshot(self) -> None:
+        try:
+            snap = {
+                "id": self.id,
+                "url": self.url,
+                "opts": asdict(self.opts),
+                "status": self.status,
+                "message": self.message,
+                "error": self.error,
+                "warning": self.warning,
+                "info": self.info,
+                "language": self.language,
+                "active_engine": self.active_engine,
+                "player_mode": self.player_mode,
+                "youtube_id": self.youtube_id,
+                "use_demucs": self.use_demucs,
+                "published": self.published,
+                "created": self.created,
+                "voice_generation": self.voice_generation,
+                "cues": self.cues,
+                "segments": [
+                    {
+                        "index": s["index"],
+                        "start": s["start"],
+                        "duration": s["duration"],
+                        "status": s["status"],
+                        "file": s["file"],
+                        "v_start": s.get("v_start"),
+                        "has_voice": bool(s.get("has_voice")),
+                        "voice_ver": int(s.get("voice_ver", 1)),
+                        "voice_file": s.get("voice_file"),
+                        "lines": s.get("lines") or [],
+                    }
+                    for s in self.segments
+                ],
+                "logs": list(self.logs)[-30:],
+            }
+            tmp = self.dir / "meta.json.tmp"
+            tmp.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self.dir / "meta.json")
+        except Exception as e:
+            log.debug("[%s] save_snapshot ignored: %s", self.id, e)
+
+    @classmethod
+    def load_from_disk(cls, job_id: str) -> "Job | None":
+        meta_path = config.DATA_DIR / job_id / "meta.json"
+        if not meta_path.exists():
+            return None
+        try:
+            d = json.loads(meta_path.read_text(encoding="utf-8"))
+            raw_opts = d.get("opts") or {}
+            opts = JobOptions(**{k: v for k, v in raw_opts.items() if k in JobOptions.__dataclass_fields__})
+            job = cls(d.get("url") or "", opts, job_id=job_id, restored=True)
+            job.info = d.get("info") or {}
+            job.language = d.get("language")
+            job.active_engine = d.get("active_engine") or "gemini"
+            job.player_mode = d.get("player_mode") or "hls"
+            job.youtube_id = d.get("youtube_id") or job.info.get("youtube_id")
+            job.use_demucs = bool(d.get("use_demucs", False))
+            job.published = int(d.get("published") or 0)
+            job.created = float(d.get("created") or time.time())
+            job.voice_generation = int(d.get("voice_generation") or 1)
+            job.cues = list(d.get("cues") or [])
+            job.segments = list(d.get("segments") or [])
+            job.ready = {i for i in range(job.published)}
+            for lg in d.get("logs") or []:
+                job.logs.append(lg)
+            st = d.get("status") or "stopped"
+            job.status = "done" if st == "done" else ("error" if st == "error" else "stopped")
+            job.message = "Hoàn tất" if job.status == "done" else ("Lỗi" if job.status == "error" else "Đã lưu trên máy chủ")
+            job.error = d.get("error")
+            job.warning = d.get("warning")
+            if job.player_mode == "hls" and job.published > 0 and (job.out_dir / "index.m3u8").exists():
+                job.write_playlist(final=True)
+            return job
+        except Exception as e:
+            log.warning("Không khôi phục được phiên %s từ đĩa: %s", job_id, e)
+            return None
+
+    # ---------- tiện ích ----------
+    def log(self, msg: str) -> None:
+        self.logs.append({"t": time.time(), "msg": msg})
+        log.info("[%s] %s", self.id, msg)
+
+    @property
+    def active(self) -> bool:
+        return self.status in ("resolving", "processing")
+
+    def _done_count(self) -> int:
+        return sum(1 for s in self.segments if s["status"] in ("done", "failed"))
+
+    def _sync_backpressure(self) -> None:
+        """Tạm dừng ffmpeg trên VOD khi đã cắt trước >=5 đoạn để nhường 100% CPU cho AI & Demucs."""
+        if not self.proc or self.proc.returncode is not None or self.info.get("is_live"):
+            return
+        pending = len(self.segments) - self._done_count()
+        try:
+            if not self.proc_paused and pending >= 5 and not self.stopped:
+                os.kill(self.proc.pid, signal.SIGSTOP)
+                self.proc_paused = True
+            elif self.proc_paused and (pending <= 2 or self.stopped):
+                os.kill(self.proc.pid, signal.SIGCONT)
+                self.proc_paused = False
+        except ProcessLookupError:
+            self.proc_paused = False
+
+    def _resume_proc(self) -> None:
+        if self.proc and self.proc_paused and self.proc.returncode is None:
+            try:
+                os.kill(self.proc.pid, signal.SIGCONT)
+            except ProcessLookupError:
+                pass
+            self.proc_paused = False
+
+    def write_playlist(self, final: bool = False) -> None:
+        max_dur = max(
+            [self.opts.chunk_seconds + 1]
+            + [int(math.ceil(self.segments[i]["duration"])) for i in range(self.published)]
+        )
+        lines = ["#EXTM3U", "#EXT-X-VERSION:3",
+                 f"#EXT-X-TARGETDURATION:{max_dur}",
+                 "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:EVENT"]
+        for i in range(self.published):
+            lines += [f"#EXTINF:{self.segments[i]['duration']:.3f},", f"seg_{i:05d}.ts"]
+        if final:
+            lines.append("#EXT-X-ENDLIST")
+        tmp = self.out_dir / "index.m3u8.tmp"
+        tmp.write_text("\n".join(lines) + "\n")
+        tmp.replace(self.out_dir / "index.m3u8")
+
+    # ---------- chạy segmenter (trực tiếp hoặc dự phòng pipe yt-dlp) ----------
+    async def _run_direct_segmenter(self, info: dict) -> int:
+        cmd = media.build_segmenter_cmd(info["streams"], self.raw_dir, self.opts.chunk_seconds, info["is_live"])
+        self.ffmpeg_err = ""
+        self.proc = await asyncio.create_subprocess_exec(
+            *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE)
+        drain = asyncio.create_task(self._drain_stderr())
+        waiter = asyncio.create_task(self.proc.wait())
+        await self._watch_segments(waiter)
+        rc = await waiter
+        await drain
+        return rc
+
+    async def _run_pipe_segmenter(self, source_url: str, is_live: bool) -> tuple[int, str]:
+        """Dự phòng khi CDN (YouTube/FB/TikTok) trả 403 cho ffmpeg trực tiếp: bơm luồng từ yt-dlp sang ffmpeg qua pipe."""
+        csv_path = self.raw_dir / "segments.csv"
+        if csv_path.exists():
+            csv_path.unlink(missing_ok=True)
+        r_fd, w_fd = os.pipe()
+        yt_cmd = media.build_ytdlp_pipe_cmd(source_url)
+        ff_cmd = media.build_pipe_segmenter_cmd(self.raw_dir, self.opts.chunk_seconds, is_live)
+        self.ffmpeg_err = ""
+        yt_err_chunks: list[str] = []
+
+        async def _drain_ytdlp():
+            if not self.pipe_proc or not self.pipe_proc.stderr:
+                return
+            async for line in self.pipe_proc.stderr:
+                yt_err_chunks.append(line.decode(errors="ignore"))
+                if len(yt_err_chunks) > 40:
+                    del yt_err_chunks[:10]
+
+        try:
+            self.pipe_proc = await asyncio.create_subprocess_exec(
+                *yt_cmd, stdin=asyncio.subprocess.DEVNULL, stdout=w_fd, stderr=asyncio.subprocess.PIPE
+            )
+            self.proc = await asyncio.create_subprocess_exec(
+                *ff_cmd, stdin=r_fd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE
+            )
+        finally:
+            os.close(r_fd)
+            os.close(w_fd)
+        drain = asyncio.create_task(self._drain_stderr())
+        drain_yt = asyncio.create_task(_drain_ytdlp())
+        waiter = asyncio.create_task(self.proc.wait())
+        await self._watch_segments(waiter)
+        rc = await waiter
+        await drain
+        if self.pipe_proc and self.pipe_proc.returncode is None:
+            try:
+                self.pipe_proc.terminate()
+            except ProcessLookupError:
+                pass
+        await drain_yt
+        return rc, "".join(yt_err_chunks)[-1200:]
+
+    async def _run_youtube_native(self, vid: str, info: dict) -> None:
+        """Chế độ YouTube AI trực tiếp: dịch từng đoạn 24–30s bằng Gemini Native YouTube API
+        + lồng tiếng Edge TTS/Tiếng AI đồng bộ với trình phát YouTube HD chính thức (không lỗi 403, không cần cookies).
+        """
+        self.player_mode = "youtube"
+        self.youtube_id = vid
+        self.use_demucs = False
+        self.active_engine = "gemini"
+        self.message = "Đang dịch trực tiếp YouTube bằng Gemini AI…"
+        self.log("Chuyển sang chế độ YouTube AI trực tiếp (Gemini Native + trình phát YouTube HD)")
+
+        watch_url = f"https://www.youtube.com/watch?v={vid}"
+        raw_dur = float(info.get("duration") or 0)
+        total = min(raw_dur if raw_dur > 0 else 300.0, float(config.MAX_DURATION))
+        first_chunk = float(min(18, max(12, self.opts.chunk_seconds)))
+        next_chunk = float(min(26, max(18, self.opts.chunk_seconds + 8)))
+
+        self.segments = []
+        self.ready = set()
+        self.published = 0
+        self.t_first = time.time()
+
+        cur = 0.0
+        idx = 0
+        while cur < total - 0.5:
+            c_len = first_chunk if idx == 0 else next_chunk
+            dur = min(c_len, total - cur)
+            self.segments.append({
+                "index": idx,
+                "start": round(cur, 2),
+                "duration": round(dur, 2),
+                "status": "queued",
+                "file": f"yt_{idx:05d}",
+                "v_start": round(cur, 2),
+                "has_voice": False,
+                "voice_ver": self.voice_generation,
+                "voice_file": None,
+                "lines": [],
+            })
+            cur += dur
+            idx += 1
+        self.save_snapshot()
+
+        async def _proc_yt_seg(seg: dict) -> None:
+            async with self.sem:
+                if self.stopped:
+                    return
+                i = seg["index"]
+                base = float(seg["start"])
+                dur = float(seg["duration"])
+                seg["status"] = "processing"
+                t0 = time.time()
+                try:
+                    res = await translator.transcribe_translate_youtube_chunk(
+                        watch_url,
+                        base,
+                        base + dur,
+                        self.opts.target_lang,
+                        list(self.context),
+                        self.info.get("title"),
+                    )
+                    if res.get("language"):
+                        self.language = res["language"]
+
+                    lines = []
+                    for s in sorted(res.get("segments") or [], key=lambda x: float(x.get("start", 0))):
+                        tr = (s.get("translation") or "").strip()
+                        if not tr:
+                            continue
+                        st = min(max(0.0, float(s.get("start", 0))), dur)
+                        en = min(max(st + 0.3, float(s.get("end", st + 1.5))), dur)
+                        txt = (s.get("text") or "").strip()
+                        g = s.get("gender") if s.get("gender") in ("male", "female") else "unknown"
+                        tone = s.get("tone") if s.get("tone") in tts.TONE_PROSODY else "normal"
+                        lines.append({
+                            "start": st, "end": en, "text": txt, "tr": tr,
+                            "gender": g, "tone": tone, "f0": 0.0, "rms": 0.06,
+                        })
+
+                    seg["lines"] = lines
+                    for ln in lines:
+                        self.cues.append({
+                            "start": round(base + ln["start"], 2),
+                            "end": round(base + ln["end"], 2),
+                            "text": ln["text"],
+                            "tr": ln["tr"],
+                            "gender": ln["gender"],
+                            "tone": ln["tone"],
+                        })
+                        self.context.append(ln)
+
+                    opts_snap = JobOptions(**asdict(self.opts))
+                    gen = self.voice_generation
+                    sig = opts_snap.voice_sig()
+                    n_samples = max(1, int(round(dur * SR)))
+                    voice_pcm, _, has_voice = await self._render_voice_track(lines, dur, n_samples, opts_snap)
+                    if has_voice:
+                        vf = f"voice_{i:05d}_{sig}.mp3"
+                        await media.encode_mp3(voice_pcm, self.out_dir / vf, mono=True, bitrate="64k")
+                        seg["voice_file"] = vf
+                    seg["has_voice"] = has_voice
+                    seg["voice_ver"] = gen
+                    seg["status"] = "done"
+                    self.log(f"Đoạn {i + 1} (YouTube AI): {len(lines)} câu · {time.time() - t0:.1f}s")
+                except Exception as e:
+                    log.warning("[%s] YouTube AI đoạn %d lỗi: %s", self.id, i + 1, e)
+                    seg["status"] = "failed"
+                    seg["has_voice"] = False
+                    self.warning = str(e)[:180]
+                    self.log(f"Đoạn {i + 1}: tạm bỏ qua ({str(e)[:120]})")
+                seg["took"] = round(time.time() - t0, 2)
+                self.processed_seconds += dur
+                self.ready.add(i)
+                self._publish()
+
+        tasks = [asyncio.create_task(_proc_yt_seg(seg)) for seg in self.segments]
+        for t in tasks:
+            self.tasks.add(t)
+            t.add_done_callback(self.tasks.discard)
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    # ---------- vòng đời ----------
+    async def run(self) -> None:
+        try:
+            info = await asyncio.to_thread(resolve, self.url)
+            self.info = {k: v for k, v in info.items() if k != "streams"}
+            self.status = "processing"
+            self.message = "Đang nhận luồng video…"
+            self.log(f"Nguồn: {info['extractor']} · {'LIVESTREAM' if info['is_live'] else 'video'} · {info['title']}")
+            self.save_snapshot()
+            if self.active_engine == "whisper" and self.opts.engine == "auto":
+                self.log("Chưa có GEMINI_API_KEY → dùng chế độ Whisper + Dịch tự động miễn phí")
+            if self.opts.audio_mode == "separate" and self.opts.voice != "off" and not self.use_demucs:
+                self.log("Demucs không khả dụng → chuyển sang chế độ giảm nhỏ tiếng gốc")
+
+            yt_id = info.get("youtube_id")
+            if yt_id and not info.get("streams") and config.get_gemini_key() and not info.get("is_live"):
+                await self._run_youtube_native(yt_id, info)
+            else:
+                rc = await self._run_direct_segmenter(info)
+                direct_err = self.ffmpeg_err
+                yt_err = ""
+
+                # Với YouTube công khai bị 403 trên IP đám mây: chuyển ngay sang Gemini Native YouTube (không cần cookies!)
+                if rc != 0 and not self.segments and not self.stopped and yt_id and config.get_gemini_key() and not info.get("is_live") and not config.get_cookies_path():
+                    await self._run_youtube_native(yt_id, info)
+                    rc = 0
+
+                # Các nền tảng khác (FB/TikTok/Bilibili/Douyin) hoặc YouTube có cookies: dự phòng qua yt-dlp pipe
+                if rc != 0 and not self.segments and not self.stopped:
+                    self.log("Luồng trực tiếp bị CDN hạn chế → tự động chuyển sang chế độ truyền trực tiếp yt-dlp…")
+                    source_url = info.get("resolved_url") or info.get("webpage_url") or self.url
+                    rc, yt_err = await self._run_pipe_segmenter(source_url, bool(info.get("is_live")))
+
+                # Dự phòng cuối cùng cho YouTube nếu cả pipe cũng lỗi
+                if rc != 0 and not self.segments and not self.stopped and yt_id and config.get_gemini_key() and not info.get("is_live"):
+                    await self._run_youtube_native(yt_id, info)
+                    rc = 0
+
+                if rc != 0 and not self.segments and not self.stopped:
+                    combined = f"{direct_err}\n{yt_err}\n{self.ffmpeg_err}"
+                    low = combined.lower()
+                    if any(k in low for k in ("403", "forbidden", "sign in", "not a bot", "cookies", "po token", "login")):
+                        ext = info.get("extractor") or "Nền tảng"
+                        raise RuntimeError(
+                            f"{ext} từ chối tải luồng từ IP máy chủ đám mây (HTTP 403 / yêu cầu xác thực). "
+                            "Hãy mở mục «Cấu hình & API» để dán cookies.txt từ trình duyệt (chỉ cần nhập 1 lần, tự lưu vĩnh viễn) rồi bấm Thử lại."
+                        )
+                    detail = (yt_err or direct_err or self.ffmpeg_err).strip()[-280:]
+                    raise RuntimeError("Không đọc được luồng video. " + detail)
+            if self.tasks:
+                await asyncio.gather(*list(self.tasks), return_exceptions=True)
+            if self.player_mode == "hls":
+                self.write_playlist(final=True)
+            self.status = "stopped" if self.stopped else "done"
+            self.message = "Đã dừng" if self.stopped else "Hoàn tất"
+            self.log(self.message)
+            self.save_snapshot()
+        except Exception as e:
+            log.exception("job %s failed", self.id)
+            self.status, self.error = "error", str(e)
+            self.message = "Lỗi"
+            self.write_playlist(final=True)
+            self.save_snapshot()
+        finally:
+            self._resume_proc()
+            for p in (self.proc, self.pipe_proc):
+                if p and p.returncode is None:
+                    try:
+                        p.kill()
+                    except ProcessLookupError:
+                        pass
+
+    async def stop(self) -> None:
+        self.stopped = True
+        self._resume_proc()
+        for p in (self.proc, self.pipe_proc):
+            if p and p.returncode is None:
+                try:
+                    p.terminate()
+                except ProcessLookupError:
+                    pass
+        for t in list(self.tasks):
+            if not t.done():
+                t.cancel()
+        if self.redub_task and not self.redub_task.done():
+            self.redub_task.cancel()
+
+    async def _drain_stderr(self) -> None:
+        assert self.proc and self.proc.stderr
+        async for line in self.proc.stderr:
+            self.ffmpeg_err = (self.ffmpeg_err + line.decode(errors="ignore"))[-2000:]
+
+    async def _watch_segments(self, waiter: asyncio.Task) -> None:
+        csv, pos, buf = self.raw_dir / "segments.csv", 0, ""
+        while True:
+            finished = waiter.done()
+            if csv.exists():
+                with open(csv) as f:
+                    f.seek(pos)
+                    buf += f.read()
+                    pos = f.tell()
+                *lines, buf = buf.split("\n")
+                for line in lines:
+                    parts = line.strip().split(",")
+                    if len(parts) >= 3:
+                        self._schedule(parts[0], float(parts[1]), float(parts[2]))
+            self._sync_backpressure()
+            if finished:
+                return
+            await asyncio.sleep(0.35)
+
+    def _schedule(self, name: str, start: float, end: float) -> None:
+        seg = {
+            "index": len(self.segments),
+            "start": start,
+            "duration": max(0.1, end - start),
+            "status": "queued",
+            "file": name,
+            "voice_ver": self.voice_generation,
+            "lines": [],
+        }
+        self.segments.append(seg)
+        if self.t_first is None:
+            self.t_first = time.time()
+            self.message = "Đang dịch và lồng tiếng…"
+        t = asyncio.create_task(self._process(seg))
+        self.tasks.add(t)
+        t.add_done_callback(self.tasks.discard)
+
+    def _publish(self) -> None:
+        while self.published in self.ready:
+            self.published += 1
+        self.write_playlist()
+        self.save_snapshot()
+        self._sync_backpressure()
+
+    # ---------- tổng hợp kênh giọng thuyết minh cho 1 đoạn (dùng chung cho xử lý mới & đổi giọng trực tiếp) ----------
+    async def _render_voice_track(
+        self,
+        lines: list[dict],
+        dur: float,
+        n_samples: int,
+        opts_snapshot: JobOptions,
+    ) -> tuple[np.ndarray, list[tuple[int, np.ndarray | None]], bool]:
+        if opts_snapshot.voice == "off" or not lines:
+            return np.zeros((n_samples, 2), np.float32), [], False
+
+        async def synth(k: int, ln: dict):
+            nxt = lines[k + 1]["start"] if k + 1 < len(lines) else dur
+            orig_dur = max(0.35, ln["end"] - ln["start"])
+            avail = max(orig_dur, nxt - ln["start"] - 0.04)
+            v, base_pitch, base_rate, _, ai_fx = tts.pick_voice_profile(
+                opts_snapshot.target_lang,
+                opts_snapshot.voice,
+                ln.get("gender", "unknown"),
+                opts_snapshot.female_voice,
+                opts_snapshot.male_voice,
+                opts_snapshot.ai_voice,
+            )
+            pitch_hz = tts.compute_pitch_hz(
+                ln.get("gender", "unknown"),
+                float(ln.get("f0", 0.0)),
+                opts_snapshot.voice,
+                base_pitch=base_pitch,
+                dub_style=opts_snapshot.dub_style,
+                tone=ln.get("tone", "normal"),
+            )
+            try:
+                pcm = await tts.synth_fit(
+                    ln["tr"], v, avail,
+                    orig_dur=orig_dur,
+                    lang=opts_snapshot.target_lang,
+                    pitch_hz=pitch_hz,
+                    base_rate=base_rate,
+                    dub_style=opts_snapshot.dub_style,
+                    tone=ln.get("tone", "normal"),
+                    ai_fx=ai_fx,
+                )
+                return k, pcm
+            except Exception as exc:
+                log.warning("[%s] TTS câu %d lỗi sau khi thử lại (%s) → giữ câu gốc", self.id, k + 1, exc)
+                return k, None
+
+        synth_results = await asyncio.gather(*(synth(k, ln) for k, ln in enumerate(lines)))
+
+        rms_vals = [float(ln.get("rms", 0.0)) for ln in lines if float(ln.get("rms", 0.0)) > 0.008]
+        med_rms = float(np.median(rms_vals)) if rms_vals else 0.06
+
+        voice = np.zeros((n_samples, 2), np.float32)
+        dubbed_count = 0
+        cursor = 0
+        for k, pcm in synth_results:
+            if pcm is None or len(pcm) == 0:
+                continue
+            dubbed_count += 1
+            # Bám sát mốc bắt đầu lời gốc (sớm nhẹ 50ms để phản hồi tức thì, không bị cảm giác chậm nhịp)
+            lead_start = max(0.0, float(lines[k]["start"]) - 0.05) if lines[k]["start"] >= 0.06 else float(lines[k]["start"])
+            off = int(lead_start * SR)
+            if off < cursor:
+                # Chỉ dịch tối đa 0.10s (thay vì 0.30s) và crossfade êm để tuyệt đối không trễ dồn các câu sau!
+                shifted = min(cursor, off + int(0.10 * SR))
+                if shifted < cursor:
+                    ov = cursor - shifted
+                    w = np.linspace(1.0, 0.0, ov, dtype=np.float32)[:, None]
+                    voice[shifted:cursor] *= w
+                off = shifted
+            end = min(n_samples, off + len(pcm))
+            if end > off:
+                dyn = float(np.clip((max(float(lines[k].get("rms", 0.06)), 0.015) / max(med_rms, 0.02)) ** 0.25, 0.88, 1.14))
+                t_scale = tts.tone_volume_scale(lines[k].get("tone", "normal"))
+                clip = pcm[: end - off]
+                if end - off < len(pcm):
+                    clip = media.fade_out(clip.copy(), seconds=0.04)
+                voice[off:end] += clip * (dyn * t_scale)
+                cursor = end + int(0.01 * SR)
+
+        if dubbed_count > 0:
+            voice = media.master_voice_pcm(voice, target_rms=0.21, peak_limit=0.94)
+        v_peak = float(np.abs(voice).max()) if len(voice) else 0.0
+        has_voice = dubbed_count > 0 and v_peak > 1e-4
+        return voice, synth_results, has_voice
+
+    # ---------- đổi giọng thuyết minh trực tiếp trong lúc đang xem ----------
+    async def update_voice(
+        self,
+        *,
+        voice: str | None = None,
+        female_voice: str | None = None,
+        male_voice: str | None = None,
+        ai_voice: str | None = None,
+        dub_style: str | None = None,
+        current_time: float = 0.0,
+    ) -> dict:
+        if voice is not None:
+            self.opts.voice = voice
+        if female_voice is not None:
+            self.opts.female_voice = female_voice
+        if male_voice is not None:
+            self.opts.male_voice = male_voice
+        if ai_voice is not None:
+            self.opts.ai_voice = ai_voice
+        if dub_style is not None:
+            self.opts.dub_style = dub_style
+        self.opts.normalize()
+
+        self.voice_generation += 1
+        gen = self.voice_generation
+        opts_snap = JobOptions(**asdict(self.opts))
+        sig = opts_snap.voice_sig()
+        self.log(f"Đổi giọng trực tiếp: {opts_snap.voice} · phong cách {opts_snap.dub_style}")
+
+        if self.redub_task and not self.redub_task.done():
+            self.redub_task.cancel()
+
+        # Khi tắt giọng: KHÔNG xoá has_voice / voice_file cũ để bật lại tức thì trong 0ms!
+        if opts_snap.voice == "off":
+            self.save_snapshot()
+            return self.to_dict(since=len(self.cues))
+
+        # Ưu tiên lồng tiếng lại từ đoạn người dùng đang xem trở đi, sau đó mới tới các đoạn trước đó
+        eligible = [s for s in self.segments[:self.published] if s.get("lines")]
+        cur_idx = 0
+        for s in eligible:
+            if s["start"] <= current_time < s["start"] + s["duration"]:
+                cur_idx = s["index"]
+                break
+        eligible.sort(key=lambda s: (0 if s["index"] >= cur_idx else 1, abs(s["index"] - cur_idx)))
+
+        # Đoạn nào đã có sẵn bản cache đĩa cho chữ ký giọng này → chuyển NGAY TỨC THÌ 0ms!
+        need_synth: list[dict] = []
+        for seg in eligible:
+            idx = seg["index"]
+            vf = f"voice_{idx:05d}_{sig}.mp3"
+            cached = self.out_dir / vf
+            if cached.exists() and cached.stat().st_size > 200:
+                seg["voice_file"] = vf
+                seg["has_voice"] = True
+                seg["voice_ver"] = gen
+            else:
+                need_synth.append(seg)
+
+        async def _redub_one(seg: dict) -> None:
+            if gen != self.voice_generation:
+                return
+            idx = seg["index"]
+            dur = float(seg["duration"])
+            n_samples = max(1, int(round(dur * SR)))
+            try:
+                voice_pcm, _, has_voice = await self._render_voice_track(seg["lines"], dur, n_samples, opts_snap)
+                if gen != self.voice_generation:
+                    return
+                if has_voice:
+                    vf = f"voice_{idx:05d}_{sig}.mp3"
+                    final_path = self.out_dir / vf
+                    tmp_path = self.out_dir / f"voice_{idx:05d}_{sig}.tmp.mp3"
+                    await media.encode_mp3(voice_pcm, tmp_path, mono=True, bitrate="64k")
+                    tmp_path.replace(final_path)
+                    seg["voice_file"] = vf
+                    seg["has_voice"] = True
+                    seg["voice_ver"] = gen
+                    self.save_snapshot()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warning("[%s] Đổi giọng đoạn %d lỗi: %s", self.id, idx + 1, e)
+
+        async def _redub_worker():
+            if not need_synth:
+                return
+            try:
+                # Xử lý đoạn người dùng đang xem TRƯỚC TIÊN để chuyển giọng nhanh nhất có thể
+                await _redub_one(need_synth[0])
+                rest = need_synth[1:]
+                if rest and gen == self.voice_generation:
+                    rsem = asyncio.Semaphore(2)
+
+                    async def _run_rest(s: dict):
+                        async with rsem:
+                            await _redub_one(s)
+
+                    await asyncio.gather(*(_run_rest(s) for s in rest))
+            except asyncio.CancelledError:
+                return
+
+        if need_synth:
+            self.redub_task = asyncio.create_task(_redub_worker())
+        self.save_snapshot()
+        return self.to_dict(since=len(self.cues))
+
+    # ---------- xử lý từng đoạn ----------
+    async def _process(self, seg: dict) -> None:
+        async with self.sem:
+            if self.stopped:
+                return
+            i = seg["index"]
+            raw = self.raw_dir / seg["file"]
+            out = self.out_dir / f"seg_{i:05d}.ts"
+            seg["status"] = "processing"
+            t0 = time.time()
+            try:
+                n_lines = await self._process_inner(seg, raw, out)
+                seg["status"] = "done"
+                self.log(f"Đoạn {i + 1}: {n_lines} câu thoại · {time.time() - t0:.1f}s")
+            except Exception as e:
+                log.exception("segment %s failed", i)
+                seg["status"] = "failed"
+                seg["has_voice"] = False
+                err_msg = str(e).strip() or e.__class__.__name__
+                self.warning = err_msg
+                self.log(f"Đoạn {i + 1}: lỗi ({err_msg[:140]}) → giữ âm thanh gốc")
+                shutil.copyfile(raw, out)
+            seg["took"] = round(time.time() - t0, 2)
+            self.processed_seconds += seg["duration"]
+            self.ready.add(i)
+            self._publish()
+
+    async def _process_inner(self, seg: dict, raw, out) -> int:
+        i = seg["index"]
+        dur, base = seg["duration"], seg["start"]
+        opts_snap = JobOptions(**asdict(self.opts))
+        gen = self.voice_generation
+
+        audio, v_start = await asyncio.gather(
+            media.decode_audio(raw),
+            media.video_start_time(raw),
+        )
+        seg["v_start"] = v_start
+        n = int(round(dur * SR)) if len(audio) == 0 else len(audio)
+        if len(audio) == 0:
+            audio = np.zeros((n, 2), np.float32)
+
+        use_gemini = (opts_snap.engine == "gemini") or (
+            opts_snap.engine == "auto" and bool(config.get_gemini_key()) and not translator.gemini_in_cooldown()
+        )
+        mp3 = await media.encode_for_ai(audio) if use_gemini else b""
+        res = await translator.transcribe_translate(
+            mp3, dur, opts_snap.target_lang, list(self.context),
+            self.info.get("title"), engine=opts_snap.engine, pcm_stereo=audio,
+        )
+        if res.get("engine"):
+            self.active_engine = res["engine"]
+        if res.get("language"):
+            self.language = res["language"]
+
+        lines = []
+        for s in sorted(res["segments"], key=lambda x: float(x.get("start", 0))):
+            tr = (s.get("translation") or "").strip()
+            st = min(max(0.0, float(s.get("start", 0))), dur)
+            en = min(max(st + 0.28, float(s.get("end", st + 1))), dur)
+            if not tr:
+                continue
+            txt = (s.get("text") or "").strip()
+            if "f0" in s and "rms" in s:
+                f0_val, rms_val, ac_gender = float(s["f0"]), float(s["rms"]), s.get("gender", "unknown")
+            else:
+                sl = audio[int(st * SR): int(en * SR)]
+                pros = translator.analyze_voice_prosody(sl, txt)
+                f0_val, rms_val, ac_gender = pros["f0"], pros["rms"], pros["gender"]
+            g = s.get("gender", "unknown")
+            if g not in ("male", "female"):
+                g = ac_gender
+            tone = s.get("tone") or "normal"
+            if tone not in tts.TONE_PROSODY:
+                tone = "normal"
+            lines.append({
+                "start": st, "end": en, "text": txt, "tr": tr,
+                "gender": g, "tone": tone, "f0": f0_val, "rms": rms_val,
+            })
+
+        seg["lines"] = lines
+        for ln in lines:
+            self.cues.append({
+                "start": round(base + ln["start"], 2),
+                "end": round(base + ln["end"], 2),
+                "text": ln["text"],
+                "tr": ln["tr"],
+                "gender": ln["gender"],
+                "tone": ln["tone"],
+            })
+            self.context.append(ln)
+
+        # Đọc lại tuỳ chọn giọng mới nhất phòng trường hợp người dùng vừa đổi giọng khi đang dịch
+        opts_snap = JobOptions(**asdict(self.opts))
+        gen = self.voice_generation
+        sig = opts_snap.voice_sig()
+
+        if opts_snap.voice == "off" or not lines:
+            seg["has_voice"] = False
+            seg["voice_ver"] = gen
+            shutil.copyfile(raw, out)
+            await media.encode_mp3(audio, self.out_dir / f"bg_{i:05d}.mp3", mono=False, bitrate="96k")
+            return len(lines)
+
+        spans = [(l["start"], l["end"]) for l in lines]
+        tts_task = self._render_voice_track(lines, dur, n, opts_snap)
+
+        if self.use_demucs:
+            bg_task = asyncio.to_thread(separation.background, audio, spans)
+            (voice, synth_results, has_voice), bg = await asyncio.gather(tts_task, bg_task)
+            bg = bg[:n] if len(bg) >= n else np.pad(bg, ((0, n - len(bg)), (0, 0)))
+            for k, pcm in synth_results:
+                if pcm is None or len(pcm) == 0:
+                    a = max(0, int(lines[k]["start"] * SR))
+                    b = min(n, int(lines[k]["end"] * SR))
+                    if b > a:
+                        bg[a:b] = audio[a:b]
+        else:
+            voice, synth_results, has_voice = await tts_task
+            ok_spans = [
+                (lines[k]["start"], lines[k]["end"])
+                for k, pcm in synth_results
+                if pcm is not None and len(pcm) > 0
+            ]
+            if opts_snap.audio_mode == "duck" and ok_spans:
+                bg = media.duck(audio, ok_spans, level=0.28)
+            else:
+                bg = audio.copy()
+
+        bg_peak = float(np.abs(bg).max()) if len(bg) else 0.0
+        if bg_peak > 0.99:
+            bg *= 0.99 / bg_peak
+
+        seg["has_voice"] = has_voice
+        seg["voice_ver"] = gen
+        vf = f"voice_{i:05d}_{sig}.mp3" if has_voice else None
+        if vf:
+            seg["voice_file"] = vf
+
+        io_tasks = [
+            media.mux(raw, bg, out, start=v_start),
+            media.encode_mp3(bg, self.out_dir / f"bg_{i:05d}.mp3", mono=False, bitrate="96k"),
+        ]
+        if has_voice and vf:
+            io_tasks.append(
+                media.encode_mp3(voice, self.out_dir / vf, mono=True, bitrate="64k")
+            )
+        await asyncio.gather(*io_tasks)
+        return len(lines)
+
+    # ---------- trạng thái cho frontend ----------
+    def to_dict(self, since: int = 0) -> dict:
+        done = self._done_count()
+        speed = None
+        if self.t_first and self.processed_seconds > 0:
+            speed = round(self.processed_seconds / max(1e-3, time.time() - self.t_first), 2)
+        pub_dur = sum(self.segments[i]["duration"] for i in range(self.published))
+        est_total = None
+        if self.player_mode == "youtube" and self.segments:
+            est_total = len(self.segments)
+        elif self.info.get("duration") and not self.info.get("is_live"):
+            est_total = max(1, int(-(-min(self.info["duration"], config.MAX_DURATION) // self.opts.chunk_seconds)))
+        seg0_v = self.segments[0].get("v_start") if self.published > 0 else None
+        segments_audio = [
+            {
+                "i": idx,
+                "start": round(
+                    max(0.0, self.segments[idx]["v_start"] - seg0_v)
+                    if (seg0_v is not None and self.segments[idx].get("v_start") is not None)
+                    else self.segments[idx]["start"],
+                    4,
+                ),
+                "dur": round(self.segments[idx]["duration"], 4),
+                "voice": bool(self.segments[idx].get("has_voice")),
+                "v": int(self.segments[idx].get("voice_ver", 1)),
+                "vf": self.segments[idx].get("voice_file") or f"voice_{idx:05d}.mp3",
+            }
+            for idx in range(self.published)
+        ]
+        return {
+            "id": self.id, "url": self.url, "status": self.status, "message": self.message,
+            "error": self.error, "warning": self.warning, "info": self.info, "options": asdict(self.opts),
+            "language": self.language, "engine": self.active_engine, "demucs": self.use_demucs,
+            "player_mode": self.player_mode,
+            "youtube_id": self.youtube_id,
+            "dual_audio": True,
+            "voice_generation": self.voice_generation,
+            "redubbing": bool(self.redub_task and not self.redub_task.done()),
+            "segments_received": len(self.segments), "segments_done": done, "segments_total": est_total,
+            "published": self.published, "published_duration": round(pub_dur, 2),
+            "received_duration": round(sum(s["duration"] for s in self.segments), 2),
+            "speed": speed, "cue_count": len(self.cues), "cues": self.cues[since:],
+            "segments_audio": segments_audio,
+            "logs": list(self.logs)[-15:],
+            "playlist": f"/media/{self.id}/index.m3u8",
+        }
