@@ -36,6 +36,7 @@ class JobOptions:
     male_voice: str = "namminh"
     ai_voice: str = "ai_review"
     dub_style: str = "natural"    # natural | cinema | lively
+    dub_speed: float = 1.0        # tốc độ giọng đọc thuyết minh (0.75x – 1.50x)
 
     def normalize(self) -> "JobOptions":
         if self.target_lang not in tts.VOICES:
@@ -54,11 +55,15 @@ class JobOptions:
             self.ai_voice = "ai_review"
         if self.dub_style not in tts.DUB_STYLES:
             self.dub_style = "natural"
+        try:
+            self.dub_speed = round(min(1.50, max(0.75, float(self.dub_speed))), 2)
+        except Exception:
+            self.dub_speed = 1.0
         self.chunk_seconds = int(min(30, max(6, self.chunk_seconds)))
         return self
 
     def voice_sig(self) -> str:
-        raw = f"{self.target_lang}|{self.voice}|{self.female_voice}|{self.male_voice}|{self.ai_voice}|{self.dub_style}"
+        raw = f"{self.target_lang}|{self.voice}|{self.female_voice}|{self.male_voice}|{self.ai_voice}|{self.dub_style}|{self.dub_speed:.2f}"
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:10]
 
 
@@ -586,6 +591,7 @@ class Job:
                     pitch_hz=pitch_hz,
                     base_rate=base_rate,
                     dub_style=opts_snapshot.dub_style,
+                    dub_speed=opts_snapshot.dub_speed,
                     tone=ln.get("tone", "normal"),
                     ai_fx=ai_fx,
                 )
@@ -642,6 +648,7 @@ class Job:
         male_voice: str | None = None,
         ai_voice: str | None = None,
         dub_style: str | None = None,
+        dub_speed: float | None = None,
         current_time: float = 0.0,
     ) -> dict:
         if voice is not None:
@@ -654,13 +661,15 @@ class Job:
             self.opts.ai_voice = ai_voice
         if dub_style is not None:
             self.opts.dub_style = dub_style
+        if dub_speed is not None:
+            self.opts.dub_speed = dub_speed
         self.opts.normalize()
 
         self.voice_generation += 1
         gen = self.voice_generation
         opts_snap = JobOptions(**asdict(self.opts))
         sig = opts_snap.voice_sig()
-        self.log(f"Đổi giọng trực tiếp: {opts_snap.voice} · phong cách {opts_snap.dub_style}")
+        self.log(f"Đổi giọng trực tiếp: {opts_snap.voice} · phong cách {opts_snap.dub_style} · tốc độ {opts_snap.dub_speed:.2f}x")
 
         if self.redub_task and not self.redub_task.done():
             self.redub_task.cancel()

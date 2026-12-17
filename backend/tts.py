@@ -17,7 +17,7 @@ SR = media.SR
 
 # Cho phép 4 kết nối WebSocket song song tới Bing TTS để lồng tiếng & đổi giọng trực tiếp nhanh gấp đôi
 _WS_SEM = asyncio.Semaphore(4)
-_PREVIEW_CACHE: dict[tuple[str, str], bytes] = {}
+_PREVIEW_CACHE: dict[tuple[str, str, float], bytes] = {}
 GTTS_MARKER = "__gtts__"
 
 VOICES = {
@@ -432,23 +432,27 @@ async def _synth(text: str, voice: str, rate: int = 0, pitch_hz: int = 0, lang: 
     return media.trim_silence(pcm)
 
 
-async def preview_mp3(preset_id: str, dub_style: str = "natural") -> bytes:
-    """Trả về đoạn MP3 nghe thử giọng thuyết minh (có cache trong RAM)."""
+async def preview_mp3(preset_id: str, dub_style: str = "natural", dub_speed: float = 1.0) -> bytes:
+    """Trả về đoạn MP3 nghe thử giọng thuyết minh theo phong cách & tốc độ đã chọn (có cache trong RAM)."""
     preset = VOICE_PRESETS.get(preset_id) or VOICE_PRESETS["hoaimy"]
     style = DUB_STYLES.get(dub_style) or DUB_STYLES["natural"]
-    key = (preset["id"], style["id"])
+    spd = round(min(1.50, max(0.75, float(dub_speed or 1.0))), 2)
+    key = (preset["id"], style["id"], spd)
     if key in _PREVIEW_CACHE:
         return _PREVIEW_CACHE[key]
     sample_text = (
         "Xin chào, chúc bạn mùa Giáng sinh an lành và đón Xuân Đinh Mùi 2027 "
         "với thật nhiều bộ phim hay cùng giọng thuyết minh này nhé."
     )
-    rate = int(max(-14, min(18, preset["base_rate"] + style["rate_bias"])))
+    speed_delta = int(round((spd - 1.0) * 100))
+    rate = int(max(-35, min(60, preset["base_rate"] + style["rate_bias"] + speed_delta)))
     pitch = int(max(-8, min(8, preset["base_pitch"] + style["pitch_bias"])))
     if preset.get("ai_fx") or preset["voice"] == GTTS_MARKER:
         pcm = await _synth(sample_text, preset["voice"], rate=rate, pitch_hz=pitch, lang="vi")
         if preset.get("ai_fx"):
             pcm = await media.apply_ai_voice_fx(pcm, preset["ai_fx"])
+        if preset["voice"] == GTTS_MARKER and abs(spd - 1.0) > 0.02 and len(pcm) > 0:
+            pcm = await media.atempo(pcm, spd)
         pcm = media.master_voice_pcm(pcm, target_rms=0.20, peak_limit=0.94)
         tmp = await media.run([
             "ffmpeg", "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "pipe:0",
@@ -458,6 +462,8 @@ async def preview_mp3(preset_id: str, dub_style: str = "natural") -> bytes:
     else:
         data = await _synth_mp3_bytes(sample_text, preset["voice"], rate=rate, pitch_hz=pitch, lang="vi")
     if data:
+        if len(_PREVIEW_CACHE) > 120:
+            _PREVIEW_CACHE.clear()
         _PREVIEW_CACHE[key] = data
     return data
 
@@ -472,30 +478,35 @@ async def synth_fit(
     pitch_hz: int = 0,
     base_rate: int = 0,
     dub_style: str = "natural",
+    dub_speed: float = 1.0,
     tone: str = "normal",
     ai_fx: str | None = None,
 ) -> np.ndarray:
-    """Tổng hợp câu thuyết minh uyển chuyển bám sát nhịp lời gốc, không bị trễ dồn về sau."""
+    """Tổng hợp câu thuyết minh uyển chuyển theo tốc độ người dùng chọn, bám sát nhịp lời gốc."""
     avail = max(avail, 0.45)
     orig = max(0.38, orig_dur if orig_dur is not None else avail)
-    # Bám sát khung giờ gốc (+0.12s tối đa thay vì +0.48s) để câu sau không bao giờ bị đẩy trễ dây chuyền
-    target_slot = min(avail, max(orig * 1.02, min(avail, orig + 0.12)))
+    spd = round(min(1.50, max(0.75, float(dub_speed or 1.0))), 2)
+    speed_delta = int(round((spd - 1.0) * 100))
+
+    # Khi người dùng chủ động chỉnh tốc độ đọc chậm (<1.0x), nới thêm vùng khớp trong giới hạn avail
+    slot_pad = 0.24 if spd < 0.96 else 0.12
+    target_slot = min(avail, max(orig * (1.06 if spd < 0.96 else 1.02), min(avail, orig + slot_pad)))
 
     st = DUB_STYLES.get(dub_style, DUB_STYLES["natural"])
     tone_rate, _, _ = TONE_PROSODY.get(tone or "normal", TONE_PROSODY["normal"])
-    pref_rate = base_rate + int(st["rate_bias"]) + tone_rate
+    pref_rate = base_rate + int(st["rate_bias"]) + tone_rate + speed_delta
 
     est = _estimate_natural_duration(text, lang)
-    est_with_pref = est / max(0.75, 1.0 + pref_rate / 100.0)
+    est_with_pref = est / max(0.65, 1.0 + pref_rate / 100.0)
 
-    if est_with_pref < orig * 0.68 and orig >= 2.2 and not ai_fx:
+    if est_with_pref < orig * 0.68 and orig >= 2.2 and not ai_fx and abs(spd - 1.0) < 0.04:
         slow = int(round((est / (orig * 0.85) - 1.0) * 100))
-        rate = max(-10, min(pref_rate, slow))
+        rate = max(-18, min(pref_rate, slow))
     elif est_with_pref > target_slot * 0.98:
         needed = int(math.ceil((est / target_slot - 1.0) * 98))
-        rate = min(42, max(pref_rate, needed))
+        rate = min(58, max(pref_rate, needed))
     else:
-        rate = max(-10, min(26, pref_rate))
+        rate = max(-32, min(55, pref_rate))
 
     pcm = await _synth(text, voice, rate=rate, pitch_hz=pitch_hz, lang=lang)
     if len(pcm) == 0:
@@ -504,8 +515,12 @@ async def synth_fit(
     if ai_fx:
         pcm = await media.apply_ai_voice_fx(pcm, ai_fx)
 
+    # Giọng Chị Google (GTTS) không có tham số tốc độ riêng → áp dụng atempo giữ nguyên cao độ
+    if voice == GTTS_MARKER and abs(spd - 1.0) > 0.02:
+        pcm = await media.atempo(pcm, spd)
+
     d = len(pcm) / SR
-    max_tempo = 1.42 if voice == GTTS_MARKER else 1.32
+    max_tempo = 1.45 if voice == GTTS_MARKER else 1.35
     if d > avail * 1.01:
         tempo = min(d / avail, max_tempo)
         if tempo > 1.02:

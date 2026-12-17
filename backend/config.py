@@ -1,6 +1,9 @@
-"""Cấu hình ứng dụng, đọc từ biến môi trường và cài đặt lưu cục bộ."""
+"""Cấu hình ứng dụng, bảo mật quyền quản trị chủ sở hữu, OAuth Google/Facebook và cài đặt lưu cục bộ."""
+import hashlib
+import hmac
 import json
 import os
+import secrets
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -37,6 +40,21 @@ DEMUCS_MODEL = os.getenv("DEMUCS_MODEL", "htdemucs")
 DISABLE_DEMUCS = os.getenv("DISABLE_DEMUCS", "0") == "1"
 JOB_TTL_HOURS = float(os.getenv("JOB_TTL_HOURS", "24"))
 
+# Bảo mật chủ sở hữu & tên miền hợp lệ (ngăn web lạ nhúng hoặc ăn cắp API)
+SITE_SLUG = "dquan169-dichphim"
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "dquan169").strip().lower() or "dquan169"
+PUBLIC_SITE_URL = os.getenv("PUBLIC_SITE_URL", "https://dquan169-dichphim.static.hf.space").strip().rstrip("/")
+PUBLIC_BACKEND_URL = os.getenv("PUBLIC_BACKEND_URL", "").strip().rstrip("/")
+
+_DEFAULT_ORIGINS = [
+    "https://dquan169-dichphim.static.hf.space",
+    "https://dichphim-live.onrender.com",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+]
+_EXTRA_ORIGINS = [x.strip().rstrip("/") for x in os.getenv("ALLOWED_ORIGINS", "").split(",") if x.strip()]
+ALLOWED_ORIGINS = list(dict.fromkeys([*(_DEFAULT_ORIGINS), *([PUBLIC_SITE_URL] if PUBLIC_SITE_URL else []), *(_EXTRA_ORIGINS)]))
+
 SAMPLE_RATE = 44100
 
 
@@ -49,8 +67,66 @@ def _load_runtime() -> dict:
     return {}
 
 
-def save_runtime(gemini_api_key: str | None = None, gemini_model: str | None = None,
-                 cookies_text: str | None = None) -> None:
+def _write_runtime(data: dict) -> None:
+    tmp = SETTINGS_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(SETTINGS_FILE)
+    try:
+        os.chmod(SETTINGS_FILE, 0o600)
+    except OSError:
+        pass
+
+
+def _pbkdf2(secret: str, salt_hex: str | None = None) -> tuple[str, str]:
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", secret.encode("utf-8"), salt, 150_000)
+    return salt.hex(), dk.hex()
+
+
+def verify_admin_secret(candidate: str) -> bool:
+    """Xác thực chủ sở hữu trang web:
+    1) Kiểm tra mật khẩu quản trị tuỳ chỉnh đã lưu trong runtime_settings.json (nếu có),
+    2) Kiểm tra biến môi trường ADMIN_PASSWORD (nếu có),
+    3) Nếu chưa đặt mật khẩu riêng, cho phép mở khoá bằng chính GEMINI_API_KEY của máy chủ (chỉ chủ sở hữu biết).
+    """
+    cand = (candidate or "").strip()
+    if not cand:
+        return False
+
+    rt = _load_runtime()
+    if rt.get("admin_pw_salt") and rt.get("admin_pw_hash"):
+        _, dk = _pbkdf2(cand, rt["admin_pw_salt"])
+        if hmac.compare_digest(dk, rt["admin_pw_hash"]):
+            return True
+
+    env_pw = (os.getenv("ADMIN_PASSWORD") or "").strip()
+    if env_pw and hmac.compare_digest(cand, env_pw):
+        return True
+
+    # Chỉ cho phép bootstrap bằng GEMINI_API_KEY khi chủ web chưa đặt ADMIN_PASSWORD riêng
+    if not env_pw and not rt.get("admin_pw_hash"):
+        gkey = get_gemini_key()
+        if gkey and hmac.compare_digest(cand, gkey):
+            return True
+
+    return False
+
+
+def has_custom_admin_password() -> bool:
+    rt = _load_runtime()
+    return bool(rt.get("admin_pw_hash") or (os.getenv("ADMIN_PASSWORD") or "").strip())
+
+
+def save_runtime(
+    gemini_api_key: str | None = None,
+    gemini_model: str | None = None,
+    cookies_text: str | None = None,
+    google_client_id: str | None = None,
+    google_client_secret: str | None = None,
+    facebook_app_id: str | None = None,
+    facebook_app_secret: str | None = None,
+    new_admin_password: str | None = None,
+) -> None:
     data = _load_runtime()
     if gemini_api_key is not None:
         key = gemini_api_key.strip()
@@ -60,11 +136,29 @@ def save_runtime(gemini_api_key: str | None = None, gemini_model: str | None = N
             data.pop("gemini_api_key", None)
     if gemini_model is not None and gemini_model.strip():
         data["gemini_model"] = gemini_model.strip()
-    SETTINGS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    try:
-        os.chmod(SETTINGS_FILE, 0o600)
-    except OSError:
-        pass
+
+    for field, val in (
+        ("google_client_id", google_client_id),
+        ("google_client_secret", google_client_secret),
+        ("facebook_app_id", facebook_app_id),
+        ("facebook_app_secret", facebook_app_secret),
+    ):
+        if val is not None:
+            v = val.strip()
+            if v:
+                data[field] = v
+            else:
+                data.pop(field, None)
+
+    if new_admin_password is not None:
+        pw = new_admin_password.strip()
+        if len(pw) < 6:
+            raise ValueError("Mật khẩu quản trị phải có tối thiểu 6 ký tự.")
+        salt, h = _pbkdf2(pw)
+        data["admin_pw_salt"] = salt
+        data["admin_pw_hash"] = h
+
+    _write_runtime(data)
 
     if cookies_text is not None:
         txt = cookies_text.strip()
@@ -98,7 +192,42 @@ def get_cookies_path() -> str | None:
     return None
 
 
+def get_google_oauth() -> tuple[str, str]:
+    rt = _load_runtime()
+    cid = (rt.get("google_client_id") or os.getenv("GOOGLE_CLIENT_ID") or "").strip()
+    csec = (rt.get("google_client_secret") or os.getenv("GOOGLE_CLIENT_SECRET") or "").strip()
+    return cid, csec
+
+
+def get_facebook_oauth() -> tuple[str, str]:
+    rt = _load_runtime()
+    fid = (rt.get("facebook_app_id") or os.getenv("FACEBOOK_APP_ID") or "").strip()
+    fsec = (rt.get("facebook_app_secret") or os.getenv("FACEBOOK_APP_SECRET") or "").strip()
+    return fid, fsec
+
+
+def oauth_public_status() -> dict:
+    gcid, gcsec = get_google_oauth()
+    ffid, ffsec = get_facebook_oauth()
+    return {
+        "google": bool(gcid and gcsec),
+        "facebook": bool(ffid and ffsec),
+    }
+
+
 def public_settings() -> dict:
+    """Thông tin công khai an toàn — tuyệt đối không lộ API key, secret hay cấu hình nhạy cảm cho khách."""
+    return {
+        "has_gemini_key": bool(get_gemini_key()),
+        "has_cookies": bool(get_cookies_path()),
+        "admin_locked": True,
+        "site_slug": SITE_SLUG,
+        "auth_providers": oauth_public_status(),
+    }
+
+
+def admin_settings(backend_base: str = "") -> dict:
+    """Thông tin đầy đủ CHỈ trả về khi chủ sở hữu đã xác thực Admin."""
     rt = _load_runtime()
     env_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     ui_key = rt.get("gemini_api_key")
@@ -115,6 +244,9 @@ def public_settings() -> dict:
             )
         except Exception:
             cookies_lines = 0
+    gcid, gcsec = get_google_oauth()
+    ffid, ffsec = get_facebook_oauth()
+    base = (PUBLIC_BACKEND_URL or backend_base or "https://dichphim-live.onrender.com").rstrip("/")
     return {
         "has_gemini_key": bool(active_key),
         "key_source": source,
@@ -122,4 +254,18 @@ def public_settings() -> dict:
         "model": get_gemini_model(),
         "has_cookies": bool(cookies_path),
         "cookies_lines": cookies_lines,
+        "has_custom_admin_password": has_custom_admin_password(),
+        "admin_username": ADMIN_USERNAME,
+        "site_slug": SITE_SLUG,
+        "allowed_origins": ALLOWED_ORIGINS,
+        "oauth": {
+            "google_enabled": bool(gcid and gcsec),
+            "google_client_id": gcid,
+            "has_google_secret": bool(gcsec),
+            "google_redirect_uri": f"{base}/api/auth/oauth/google/callback",
+            "facebook_enabled": bool(ffid and ffsec),
+            "facebook_app_id": ffid,
+            "has_facebook_secret": bool(ffsec),
+            "facebook_redirect_uri": f"{base}/api/auth/oauth/facebook/callback",
+        },
     }

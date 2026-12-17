@@ -1,15 +1,18 @@
 """API + phục vụ giao diện. Chạy: uvicorn backend.app:app --host 0.0.0.0 --port 8000"""
 import asyncio
+from collections import defaultdict
 from contextlib import asynccontextmanager
 import logging
 import os
 import re
 import shutil
 import time
+from urllib.parse import urlencode
 
-from fastapi import FastAPI, Header, HTTPException, Response
+import httpx
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -17,7 +20,9 @@ from . import auth_store, config, separation, translator, tts
 from .pipeline import Job, JobOptions
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("dichphim.app")
 JOBS: dict[str, Job] = {}
+_ADMIN_FAILS: dict[str, list[float]] = defaultdict(list)
 
 
 @asynccontextmanager
@@ -41,14 +46,27 @@ async def lifespan(_: FastAPI):
             await j.stop()
 
 
-app = FastAPI(title="Dịch Phim Live", lifespan=lifespan)
+app = FastAPI(title="Dịch Phim Live · dquan169-dichphim", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=config.ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "HEAD", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Client-Id", "X-Admin-Token", "Range"],
     expose_headers=["Content-Disposition", "Content-Length", "Content-Range", "Accept-Ranges"],
 )
+
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "frame-ancestors 'self' https://huggingface.co https://*.hf.space",
+    )
+    return response
 
 
 class CreateJob(BaseModel):
@@ -59,11 +77,10 @@ class CreateJob(BaseModel):
     male_voice: str = "namminh"
     ai_voice: str = "ai_review"
     dub_style: str = "natural"
+    dub_speed: float = 1.0
     audio_mode: str = "separate"
     chunk_seconds: int = 15
     engine: str = "auto"
-    gemini_api_key: str | None = None
-    gemini_model: str | None = None
 
 
 class UpdateJobVoice(BaseModel):
@@ -72,13 +89,23 @@ class UpdateJobVoice(BaseModel):
     male_voice: str | None = None
     ai_voice: str | None = None
     dub_style: str | None = None
+    dub_speed: float | None = None
     current_time: float = 0.0
+
+
+class AdminLogin(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
 
 
 class UpdateSettings(BaseModel):
     gemini_api_key: str | None = None
     gemini_model: str | None = None
     cookies_text: str | None = None
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    facebook_app_id: str | None = None
+    facebook_app_secret: str | None = None
+    new_admin_password: str | None = None
 
 
 class AuthRegister(BaseModel):
@@ -117,6 +144,43 @@ def _current_user(authorization: str | None) -> dict | None:
     return auth_store.verify_token(tok)
 
 
+def _require_admin(x_admin_token: str | None) -> dict:
+    admin = auth_store.verify_admin_token(x_admin_token)
+    if not admin:
+        raise HTTPException(403, "Chỉ chủ sở hữu trang web (Nguyễn Đình Quân) mới có quyền chỉnh sửa cấu hình & API.")
+    return admin
+
+
+def _client_ip(request: Request) -> str:
+    """Lấy IP thực của người dùng sau Cloudflare / Render reverse proxy để tách lịch sử theo từng IP."""
+    for h in ("cf-connecting-ip", "x-forwarded-for", "x-real-ip"):
+        v = request.headers.get(h)
+        if v and v.strip():
+            return auth_store.normalize_ip(v)
+    host = request.client.host if request.client else "0.0.0.0"
+    return auth_store.normalize_ip(host)
+
+
+def _backend_base_url(request: Request) -> str:
+    if config.PUBLIC_BACKEND_URL:
+        return config.PUBLIC_BACKEND_URL
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc).split(",")[0].strip()
+    return f"{proto}://{host}".rstrip("/")
+
+
+def _oauth_redirect_with_hash(return_to: str, params: dict[str, str]) -> RedirectResponse:
+    base = return_to.split("#", 1)[0]
+    frag = urlencode(params)
+    return RedirectResponse(url=f"{base}#{frag}", status_code=302)
+
+
+@app.get("/dquan169-dichphim")
+@app.get("/login")
+async def login_portal_redirect():
+    return RedirectResponse(url="/#login", status_code=302)
+
+
 @app.head("/api/health")
 async def health_head():
     return Response(status_code=200)
@@ -128,19 +192,21 @@ async def health():
     return {
         "gemini": pub["has_gemini_key"],
         "whisper": translator.whisper_available(),
-        "model": pub["model"],
         "demucs": separation.available(),
         "cookies": pub["has_cookies"],
         "max_jobs": config.MAX_ACTIVE_JOBS,
+        "site_slug": config.SITE_SLUG,
+        "admin_locked": True,
+        "auth_providers": pub["auth_providers"],
         "settings": pub,
         "voices": tts.public_voice_catalog(),
     }
 
 
 @app.get("/api/voice-preview")
-async def voice_preview(preset: str = "hoaimy", style: str = "natural"):
+async def voice_preview(preset: str = "hoaimy", style: str = "natural", speed: float = 1.0):
     try:
-        mp3 = await tts.preview_mp3(preset, style)
+        mp3 = await tts.preview_mp3(preset, style, dub_speed=speed)
     except Exception as e:
         raise HTTPException(502, f"Không tạo được mẫu giọng thử: {e}") from e
     if not mp3:
@@ -152,23 +218,73 @@ async def voice_preview(preset: str = "hoaimy", style: str = "natural"):
     )
 
 
+# ---------- Khu vực Quản trị CHỈ DÀNH RIÊNG CHO CHỦ SỞ HỮU (khóa mọi truy cập sửa API từ khách) ----------
 @app.get("/api/settings")
 async def get_settings():
     return config.public_settings()
 
 
+@app.post("/api/admin/login")
+async def admin_login(body: AdminLogin, request: Request):
+    ip = _client_ip(request)
+    now = time.time()
+    recent = [t for t in _ADMIN_FAILS[ip] if now - t < 300]
+    _ADMIN_FAILS[ip] = recent
+    if len(recent) >= 8:
+        raise HTTPException(429, "Thử sai quá nhiều lần. Vui lòng đợi 5 phút rồi thử lại.")
+
+    if not config.verify_admin_secret(body.password):
+        _ADMIN_FAILS[ip].append(now)
+        raise HTTPException(403, "Sai mật khẩu quản trị chủ web.")
+
+    _ADMIN_FAILS.pop(ip, None)
+    tok = auth_store.issue_admin_token()
+    return {
+        **tok,
+        "settings": config.admin_settings(_backend_base_url(request)),
+    }
+
+
+@app.get("/api/admin/settings")
+async def get_admin_settings(
+    request: Request,
+    x_admin_token: str | None = Header(default=None),
+):
+    _require_admin(x_admin_token)
+    return config.admin_settings(_backend_base_url(request))
+
+
+@app.post("/api/admin/settings")
 @app.post("/api/settings")
-async def update_settings(body: UpdateSettings):
-    config.save_runtime(
-        gemini_api_key=body.gemini_api_key,
-        gemini_model=body.gemini_model,
-        cookies_text=body.cookies_text,
-    )
+async def update_admin_settings(
+    body: UpdateSettings,
+    request: Request,
+    x_admin_token: str | None = Header(default=None),
+):
+    _require_admin(x_admin_token)
+    try:
+        config.save_runtime(
+            gemini_api_key=body.gemini_api_key,
+            gemini_model=body.gemini_model,
+            cookies_text=body.cookies_text,
+            google_client_id=body.google_client_id,
+            google_client_secret=body.google_client_secret,
+            facebook_app_id=body.facebook_app_id,
+            facebook_app_secret=body.facebook_app_secret,
+            new_admin_password=body.new_admin_password,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
     translator.reset_cooldown()
-    return config.public_settings()
+    return config.admin_settings(_backend_base_url(request))
 
 
-# ---------- Tài khoản tuỳ chọn (hoặc dùng dạng Khách) ----------
+# ---------- Tài khoản (Google, Facebook, đăng ký/đăng nhập thường hoặc Khách) ----------
+@app.get("/api/auth/providers")
+async def auth_providers():
+    return config.oauth_public_status()
+
+
 @app.post("/api/auth/register")
 async def auth_register(body: AuthRegister):
     try:
@@ -191,70 +307,228 @@ async def auth_me(authorization: str | None = Header(default=None)):
     return {"authenticated": bool(user), "user": user}
 
 
-# ---------- Lịch sử xem & dịch ----------
+@app.get("/api/auth/oauth/google/start")
+async def oauth_google_start(request: Request, return_to: str = ""):
+    cid, csec = config.get_google_oauth()
+    safe_ret = return_to if auth_store.is_allowed_return_url(return_to) else config.PUBLIC_SITE_URL
+    if not cid or not csec:
+        return _oauth_redirect_with_hash(safe_ret, {
+            "oauth_error": "Đăng nhập Google chưa được kích hoạt (chủ web cần gắn GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET).",
+        })
+    state = auth_store.create_oauth_state("google", safe_ret)
+    redirect_uri = f"{_backend_base_url(request)}/api/auth/oauth/google/callback"
+    qs = urlencode({
+        "client_id": cid,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "openid email profile",
+        "state": state,
+        "prompt": "select_account",
+    })
+    return RedirectResponse(url=f"https://accounts.google.com/o/oauth2/v2/auth?{qs}", status_code=302)
+
+
+@app.get("/api/auth/oauth/google/callback")
+async def oauth_google_callback(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    error: str = "",
+):
+    return_to = auth_store.verify_oauth_state(state, "google") or config.PUBLIC_SITE_URL
+    if error:
+        return _oauth_redirect_with_hash(return_to, {"oauth_error": "Bạn đã huỷ đăng nhập Google."})
+    if not code or not auth_store.verify_oauth_state(state, "google"):
+        return _oauth_redirect_with_hash(return_to, {"oauth_error": "Phiên đăng nhập Google không hợp lệ hoặc đã hết hạn."})
+
+    cid, csec = config.get_google_oauth()
+    if not cid or not csec:
+        return _oauth_redirect_with_hash(return_to, {"oauth_error": "Máy chủ chưa cấu hình Google OAuth."})
+
+    redirect_uri = f"{_backend_base_url(request)}/api/auth/oauth/google/callback"
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as hc:
+            tok_res = await hc.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "code": code,
+                    "client_id": cid,
+                    "client_secret": csec,
+                    "redirect_uri": redirect_uri,
+                    "grant_type": "authorization_code",
+                },
+            )
+            tok_data = tok_res.json()
+            access_token = tok_data.get("access_token")
+            if tok_res.status_code != 200 or not access_token:
+                raise RuntimeError(tok_data.get("error_description") or tok_data.get("error") or "token_failed")
+
+            u_res = await hc.get(
+                "https://www.googleapis.com/oauth2/v3/userinfo",
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            u_info = u_res.json()
+            if u_res.status_code != 200 or not u_info.get("sub"):
+                raise RuntimeError("userinfo_failed")
+
+        res = auth_store.upsert_oauth_user(
+            "google",
+            str(u_info["sub"]),
+            display_name=str(u_info.get("name") or ""),
+            email=str(u_info.get("email") or ""),
+            avatar=str(u_info.get("picture") or ""),
+        )
+        return _oauth_redirect_with_hash(return_to, {"oauth_token": res["token"], "oauth_provider": "google"})
+    except Exception as e:
+        log.warning("Google OAuth callback failed: %s", e)
+        return _oauth_redirect_with_hash(return_to, {"oauth_error": "Không xác thực được với Google. Vui lòng thử lại."})
+
+
+@app.get("/api/auth/oauth/facebook/start")
+async def oauth_facebook_start(request: Request, return_to: str = ""):
+    fid, fsec = config.get_facebook_oauth()
+    safe_ret = return_to if auth_store.is_allowed_return_url(return_to) else config.PUBLIC_SITE_URL
+    if not fid or not fsec:
+        return _oauth_redirect_with_hash(safe_ret, {
+            "oauth_error": "Đăng nhập Facebook chưa được kích hoạt (chủ web cần gắn FACEBOOK_APP_ID & FACEBOOK_APP_SECRET).",
+        })
+    state = auth_store.create_oauth_state("facebook", safe_ret)
+    redirect_uri = f"{_backend_base_url(request)}/api/auth/oauth/facebook/callback"
+    qs = urlencode({
+        "client_id": fid,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "public_profile,email",
+        "state": state,
+    })
+    return RedirectResponse(url=f"https://www.facebook.com/v21.0/dialog/oauth?{qs}", status_code=302)
+
+
+@app.get("/api/auth/oauth/facebook/callback")
+async def oauth_facebook_callback(
+    request: Request,
+    code: str = "",
+    state: str = "",
+    error: str = "",
+):
+    return_to = auth_store.verify_oauth_state(state, "facebook") or config.PUBLIC_SITE_URL
+    if error:
+        return _oauth_redirect_with_hash(return_to, {"oauth_error": "Bạn đã huỷ đăng nhập Facebook."})
+    if not code or not auth_store.verify_oauth_state(state, "facebook"):
+        return _oauth_redirect_with_hash(return_to, {"oauth_error": "Phiên đăng nhập Facebook không hợp lệ hoặc đã hết hạn."})
+
+    fid, fsec = config.get_facebook_oauth()
+    if not fid or not fsec:
+        return _oauth_redirect_with_hash(return_to, {"oauth_error": "Máy chủ chưa cấu hình Facebook OAuth."})
+
+    redirect_uri = f"{_backend_base_url(request)}/api/auth/oauth/facebook/callback"
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as hc:
+            tok_res = await hc.get(
+                "https://graph.facebook.com/v21.0/oauth/access_token",
+                params={
+                    "client_id": fid,
+                    "client_secret": fsec,
+                    "redirect_uri": redirect_uri,
+                    "code": code,
+                },
+            )
+            tok_data = tok_res.json()
+            access_token = tok_data.get("access_token")
+            if tok_res.status_code != 200 or not access_token:
+                raise RuntimeError("fb_token_failed")
+
+            u_res = await hc.get(
+                "https://graph.facebook.com/v21.0/me",
+                params={
+                    "fields": "id,name,email,picture.type(large)",
+                    "access_token": access_token,
+                },
+            )
+            u_info = u_res.json()
+            if u_res.status_code != 200 or not u_info.get("id"):
+                raise RuntimeError("fb_profile_failed")
+            pic = ((u_info.get("picture") or {}).get("data") or {}).get("url") or ""
+
+        res = auth_store.upsert_oauth_user(
+            "facebook",
+            str(u_info["id"]),
+            display_name=str(u_info.get("name") or ""),
+            email=str(u_info.get("email") or ""),
+            avatar=str(pic),
+        )
+        return _oauth_redirect_with_hash(return_to, {"oauth_token": res["token"], "oauth_provider": "facebook"})
+    except Exception as e:
+        log.warning("Facebook OAuth callback failed: %s", e)
+        return _oauth_redirect_with_hash(return_to, {"oauth_error": "Không xác thực được với Facebook. Vui lòng thử lại."})
+
+
+# ---------- Lịch sử xem & dịch (tách riêng tuyệt đối theo từng IP và từng Tài khoản) ----------
 @app.get("/api/history")
 async def get_history(
+    request: Request,
     authorization: str | None = Header(default=None),
-    x_client_id: str | None = Header(default=None),
 ):
     user = _current_user(authorization)
-    return {"items": auth_store.list_history(user, x_client_id)}
+    ip = _client_ip(request)
+    scope = auth_store.history_scope_info(user, ip)
+    return {"items": auth_store.list_history(user, ip), **scope}
 
 
 @app.post("/api/history")
 async def save_history(
     body: HistoryUpsert,
+    request: Request,
     authorization: str | None = Header(default=None),
-    x_client_id: str | None = Header(default=None),
 ):
     user = _current_user(authorization)
-    items = auth_store.upsert_history(user, x_client_id, body.model_dump())
-    return {"items": items}
+    ip = _client_ip(request)
+    scope = auth_store.history_scope_info(user, ip)
+    items = auth_store.upsert_history(user, ip, body.model_dump())
+    return {"items": items, **scope}
 
 
 @app.delete("/api/history/{item_id}")
 async def remove_history_item(
     item_id: str,
+    request: Request,
     authorization: str | None = Header(default=None),
-    x_client_id: str | None = Header(default=None),
 ):
     user = _current_user(authorization)
-    return {"items": auth_store.delete_history(user, x_client_id, item_id)}
+    ip = _client_ip(request)
+    scope = auth_store.history_scope_info(user, ip)
+    return {"items": auth_store.delete_history(user, ip, item_id), **scope}
 
 
 @app.delete("/api/history")
 async def clear_history(
+    request: Request,
     authorization: str | None = Header(default=None),
-    x_client_id: str | None = Header(default=None),
 ):
     user = _current_user(authorization)
-    return {"items": auth_store.delete_history(user, x_client_id, None)}
+    ip = _client_ip(request)
+    scope = auth_store.history_scope_info(user, ip)
+    return {"items": auth_store.delete_history(user, ip, None), **scope}
 
 
 # ---------- Phiên dịch video trực tiếp ----------
 @app.post("/api/jobs")
 async def create_job(
     body: CreateJob,
+    request: Request,
     authorization: str | None = Header(default=None),
-    x_client_id: str | None = Header(default=None),
 ):
     from .resolver import extract_first_url
     url = extract_first_url(body.url)
     if not re.match(r"^https?://", url, re.IGNORECASE):
         raise HTTPException(400, "Không tìm thấy đường dẫn hợp lệ (bắt đầu bằng http:// hoặc https://)")
 
-    if body.gemini_api_key and body.gemini_api_key.strip() and not config.get_gemini_key():
-        config.save_runtime(gemini_api_key=body.gemini_api_key.strip(), gemini_model=body.gemini_model)
-        translator.reset_cooldown()
-    elif body.gemini_model and body.gemini_model.strip() and body.gemini_model.strip() != config.get_gemini_model():
-        config.save_runtime(gemini_model=body.gemini_model.strip())
-
     has_gemini = bool(config.get_gemini_key())
     has_whisper = translator.whisper_available()
     if body.engine == "gemini" and not has_gemini:
-        raise HTTPException(503, "Chưa có GEMINI_API_KEY. Hãy nhập khoá trong mục «Cấu hình & API» hoặc chọn chế độ Tự động / Miễn phí.")
+        raise HTTPException(503, "Máy chủ chưa sẵn sàng Gemini AI. Vui lòng thử lại sau.")
     if not has_gemini and not has_whisper:
-        raise HTTPException(503, "Máy chủ chưa cấu hình GEMINI_API_KEY và chưa có mô hình dự phòng.")
+        raise HTTPException(503, "Máy chủ AI đang bảo trì. Vui lòng thử lại sau.")
 
     active = [j for j in JOBS.values() if j.active]
     if len(active) >= config.MAX_ACTIVE_JOBS:
@@ -270,13 +544,15 @@ async def create_job(
         male_voice=body.male_voice,
         ai_voice=body.ai_voice,
         dub_style=body.dub_style,
+        dub_speed=body.dub_speed,
     )
     job = Job(url, opts)
     JOBS[job.id] = job
     asyncio.create_task(job.run())
 
     user = _current_user(authorization)
-    auth_store.upsert_history(user, x_client_id, {
+    ip = _client_ip(request)
+    auth_store.upsert_history(user, ip, {
         "id": job.id, "job_id": job.id, "url": url, "title": "Đang lấy thông tin…",
         "target_lang": opts.target_lang,
     })
@@ -308,6 +584,7 @@ async def update_job_voice(job_id: str, body: UpdateJobVoice):
         male_voice=body.male_voice,
         ai_voice=body.ai_voice,
         dub_style=body.dub_style,
+        dub_speed=body.dub_speed,
         current_time=body.current_time,
     )
 
@@ -359,7 +636,6 @@ async def media_file(job_id: str, name: str):
         return FileResponse(path, media_type="application/vnd.apple.mpegurl",
                             headers={"Cache-Control": "no-store"})
     if name.endswith(".mp3"):
-        # File voice theo chữ ký giọng (voice_00000_<sig>.mp3) là bất biến nên trình duyệt có thể cache mượt mà
         cc = "public, max-age=3600" if ("_" in name[6:] or name.startswith("bg_")) else "no-cache"
         return FileResponse(path, media_type="audio/mpeg", headers={"Cache-Control": cc})
     return FileResponse(path, media_type="video/mp2t", headers={"Cache-Control": "public, max-age=3600"})

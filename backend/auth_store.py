@@ -1,7 +1,10 @@
-"""Quản lý tài khoản tuỳ chọn (đăng ký / đăng nhập hoặc dùng dạng Khách) và lịch sử xem bền vững."""
+"""Quản lý tài khoản (Google, Facebook, đăng ký/đăng nhập thường hoặc Khách), token Quản trị chủ web,
+và lịch sử xem tách riêng hoàn toàn theo từng IP (Khách) và từng Tài khoản.
+"""
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -9,6 +12,7 @@ import secrets
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 from . import config
 
@@ -17,6 +21,10 @@ HISTORY_FILE = config.DATA_DIR / "history.json"
 SECRET_FILE = config.DATA_DIR / ".auth_secret"
 _LOCK = threading.Lock()
 _USERNAME_RE = re.compile(r"^[a-z0-9_.-]{3,32}$")
+_RESERVED_USERNAMES = {
+    "admin", "administrator", "root", "owner", "system", "support",
+    "dquan169", "dquan169-dichphim", "dichphim",
+}
 
 
 def _get_secret() -> bytes:
@@ -61,14 +69,13 @@ def _hash_password(password: str, salt_hex: str | None = None) -> tuple[str, str
     return salt.hex(), dk.hex()
 
 
-def _sign_token(username: str) -> str:
-    payload = {"u": username, "iat": int(time.time())}
+def _sign_payload(payload: dict) -> str:
     body = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8")).decode("ascii").rstrip("=")
     sig = hmac.new(_get_secret(), body.encode("ascii"), hashlib.sha256).hexdigest()[:40]
     return f"{body}.{sig}"
 
 
-def verify_token(token: str | None) -> dict | None:
+def _verify_payload(token: str | None) -> dict | None:
     if not token or "." not in token:
         return None
     try:
@@ -78,27 +85,106 @@ def verify_token(token: str | None) -> dict | None:
             return None
         pad = "=" * (-len(body) % 4)
         payload = json.loads(base64.urlsafe_b64decode(body + pad).decode("utf-8"))
-        uname = payload.get("u")
-        if not uname:
+        if not isinstance(payload, dict):
             return None
-        with _LOCK:
-            users = _read_json(USERS_FILE, {})
-            u = users.get(uname)
-        if not u:
+        exp = payload.get("exp")
+        if exp is not None and float(exp) < time.time():
             return None
-        return {
-            "username": uname,
-            "display_name": u.get("display_name") or uname,
-            "created_at": u.get("created_at", 0),
-        }
+        return payload
     except Exception:
         return None
 
 
+def _sign_token(username: str) -> str:
+    return _sign_payload({"u": username, "role": "user", "iat": int(time.time())})
+
+
+def _public_user(uname: str, u: dict) -> dict:
+    return {
+        "username": uname,
+        "display_name": u.get("display_name") or uname,
+        "provider": u.get("provider") or "local",
+        "email": u.get("email") or None,
+        "avatar": u.get("avatar") or None,
+        "created_at": u.get("created_at", 0),
+    }
+
+
+def verify_token(token: str | None) -> dict | None:
+    payload = _verify_payload(token)
+    if not payload or payload.get("role") == "admin":
+        return None
+    uname = payload.get("u")
+    if not uname:
+        return None
+    with _LOCK:
+        users = _read_json(USERS_FILE, {})
+        u = users.get(uname)
+    if not u:
+        return None
+    return _public_user(uname, u)
+
+
+# ---------- Xác thực Quản trị chủ sở hữu (Admin-only) ----------
+def issue_admin_token() -> dict:
+    now = int(time.time())
+    exp = now + 7 * 86400
+    tok = _sign_payload({"role": "admin", "u": config.ADMIN_USERNAME, "iat": now, "exp": exp})
+    return {
+        "admin_token": tok,
+        "admin_username": config.ADMIN_USERNAME,
+        "expires_at": exp,
+    }
+
+
+def verify_admin_token(token: str | None) -> dict | None:
+    payload = _verify_payload(token)
+    if not payload or payload.get("role") != "admin":
+        return None
+    return {
+        "admin_username": payload.get("u") or config.ADMIN_USERNAME,
+        "expires_at": payload.get("exp", 0),
+    }
+
+
+# ---------- OAuth state chống CSRF & chống Open Redirect ----------
+def is_allowed_return_url(url: str) -> bool:
+    try:
+        p = urlparse(url)
+        if p.scheme not in ("http", "https") or not p.netloc:
+            return False
+        origin = f"{p.scheme}://{p.netloc}".rstrip("/")
+        return origin in config.ALLOWED_ORIGINS
+    except Exception:
+        return False
+
+
+def create_oauth_state(provider: str, return_to: str) -> str:
+    safe_return = return_to if is_allowed_return_url(return_to) else config.PUBLIC_SITE_URL
+    return _sign_payload({
+        "kind": "oauth_state",
+        "p": provider,
+        "ret": safe_return,
+        "nonce": secrets.token_hex(8),
+        "exp": int(time.time()) + 600,
+    })
+
+
+def verify_oauth_state(state: str | None, provider: str) -> str | None:
+    payload = _verify_payload(state)
+    if not payload or payload.get("kind") != "oauth_state" or payload.get("p") != provider:
+        return None
+    ret = str(payload.get("ret") or "")
+    return ret if is_allowed_return_url(ret) else config.PUBLIC_SITE_URL
+
+
+# ---------- Đăng ký / Đăng nhập thường & OAuth Google / Facebook ----------
 def register(username: str, password: str, display_name: str = "") -> dict:
     uname = (username or "").strip().lower()
     if not _USERNAME_RE.fullmatch(uname):
         raise ValueError("Tên đăng nhập dài 3–32 ký tự, chỉ gồm chữ thường không dấu, số và . _ -")
+    if uname in _RESERVED_USERNAMES or uname == config.ADMIN_USERNAME:
+        raise ValueError("Tên đăng nhập này thuộc quyền quản trị hệ thống, hãy chọn tên khác.")
     if len(password or "") < 4:
         raise ValueError("Mật khẩu tối thiểu 4 ký tự.")
     dname = (display_name or "").strip()[:48] or uname
@@ -111,16 +197,15 @@ def register(username: str, password: str, display_name: str = "") -> dict:
         now = time.time()
         users[uname] = {
             "display_name": dname,
+            "provider": "local",
             "salt": salt,
             "hash": h,
             "created_at": now,
         }
         _write_json(USERS_FILE, users)
+        pub = _public_user(uname, users[uname])
 
-    return {
-        "token": _sign_token(uname),
-        "user": {"username": uname, "display_name": dname, "created_at": now},
-    }
+    return {"token": _sign_token(uname), "user": pub}
 
 
 def login(username: str, password: str) -> dict:
@@ -130,40 +215,149 @@ def login(username: str, password: str) -> dict:
         u = users.get(uname)
     if not u:
         raise ValueError("Sai tên đăng nhập hoặc mật khẩu.")
+    if u.get("provider") in ("google", "facebook") and not u.get("hash"):
+        prov = "Google" if u.get("provider") == "google" else "Facebook"
+        raise ValueError(f"Tài khoản này đăng ký bằng {prov}. Vui lòng bấm nút đăng nhập {prov}.")
     _, h = _hash_password(password or "", u.get("salt"))
     if not hmac.compare_digest(h, u.get("hash", "")):
         raise ValueError("Sai tên đăng nhập hoặc mật khẩu.")
+    return {"token": _sign_token(uname), "user": _public_user(uname, u)}
+
+
+def upsert_oauth_user(
+    provider: str,
+    provider_id: str,
+    display_name: str = "",
+    email: str = "",
+    avatar: str = "",
+) -> dict:
+    """Tạo mới hoặc đăng nhập lại tài khoản Google / Facebook (tự gán lịch sử riêng biệt cho tài khoản đó)."""
+    prov = provider.strip().lower()
+    pid = str(provider_id or "").strip()
+    if prov not in ("google", "facebook") or not pid:
+        raise ValueError("Thiếu thông tin xác thực từ nhà cung cấp đăng nhập.")
+
+    clean_email = (email or "").strip().lower()[:120]
+    clean_name = (display_name or "").strip()[:48]
+    clean_avatar = (avatar or "").strip()[:500]
+    now = time.time()
+
+    with _LOCK:
+        users = _read_json(USERS_FILE, {})
+        found_uname = None
+        for uname, u in users.items():
+            if u.get("provider") == prov and str(u.get("provider_id") or "") == pid:
+                found_uname = uname
+                break
+
+        if found_uname:
+            u = users[found_uname]
+            if clean_name:
+                u["display_name"] = clean_name
+            if clean_email:
+                u["email"] = clean_email
+            if clean_avatar:
+                u["avatar"] = clean_avatar
+            u["last_login_at"] = now
+            _write_json(USERS_FILE, users)
+            pub = _public_user(found_uname, u)
+            return {"token": _sign_token(found_uname), "user": pub}
+
+        prefix = "gg" if prov == "google" else "fb"
+        seed = (clean_email.split("@")[0] if clean_email else clean_name) or pid
+        slug = re.sub(r"[^a-z0-9_.-]+", "", seed.lower())[:18].strip("._-")
+        if not slug or len(slug) < 2:
+            slug = hashlib.sha1(f"{prov}:{pid}".encode("utf-8")).hexdigest()[:8]
+        base = f"{prefix}_{slug}"[:26]
+        cand = base
+        suffix = 1
+        while cand in users or cand in _RESERVED_USERNAMES or cand == config.ADMIN_USERNAME:
+            cand = f"{base[:22]}_{suffix}"
+            suffix += 1
+
+        users[cand] = {
+            "display_name": clean_name or (clean_email.split("@")[0] if clean_email else cand),
+            "provider": prov,
+            "provider_id": pid,
+            "email": clean_email or None,
+            "avatar": clean_avatar or None,
+            "created_at": now,
+            "last_login_at": now,
+        }
+        _write_json(USERS_FILE, users)
+        pub = _public_user(cand, users[cand])
+
+    return {"token": _sign_token(cand), "user": pub}
+
+
+# ---------- Lịch sử xem tách riêng tuyệt đối theo từng IP (Khách) & từng Tài khoản ----------
+def normalize_ip(raw_ip: str | None) -> str:
+    ip = (raw_ip or "").strip()
+    if "," in ip:
+        ip = ip.split(",", 1)[0].strip()
+    if ip.startswith("[") and "]" in ip:
+        ip = ip[1:ip.index("]")]
+    elif ip.count(":") == 1 and "." in ip:
+        ip = ip.split(":", 1)[0]
+    try:
+        addr = ipaddress.ip_address(ip)
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+            addr = addr.ipv4_mapped
+        return str(addr)
+    except ValueError:
+        return "0.0.0.0"
+
+
+def mask_ip(raw_ip: str | None) -> str:
+    ip = normalize_ip(raw_ip)
+    if "." in ip:
+        parts = ip.split(".")
+        return f"{parts[0]}.{parts[1]}.{parts[2]}.*"
+    if ":" in ip:
+        parts = ip.split(":")
+        return ":".join(parts[:3]) + ":*"
+    return "thiết bị hiện tại"
+
+
+def _ip_bucket(raw_ip: str | None) -> str:
+    ip = normalize_ip(raw_ip)
+    return hmac.new(_get_secret(), f"ip-history:{ip}".encode("utf-8"), hashlib.sha256).hexdigest()[:20]
+
+
+def _owner_key(user: dict | None, client_ip: str | None) -> str:
+    if user and user.get("username"):
+        return f"user:{user['username']}"
+    return f"ip:{_ip_bucket(client_ip)}"
+
+
+def history_scope_info(user: dict | None, client_ip: str | None) -> dict:
+    if user and user.get("username"):
+        prov = user.get("provider") or "local"
+        prov_lbl = "Google" if prov == "google" else ("Facebook" if prov == "facebook" else "tài khoản")
+        return {
+            "scope": "account",
+            "scope_label": f"Lịch sử riêng của {prov_lbl} @{user['username']}",
+        }
     return {
-        "token": _sign_token(uname),
-        "user": {
-            "username": uname,
-            "display_name": u.get("display_name") or uname,
-            "created_at": u.get("created_at", 0),
-        },
+        "scope": "ip",
+        "scope_label": f"Lịch sử riêng theo IP hiện tại ({mask_ip(client_ip)})",
     }
 
 
-def _owner_key(user: dict | None, client_id: str | None) -> str:
-    if user and user.get("username"):
-        return f"user:{user['username']}"
-    cid = re.sub(r"[^a-zA-Z0-9_-]", "", (client_id or "").strip())[:40]
-    return f"guest:{cid}" if cid else "guest:default"
-
-
-def list_history(user: dict | None, client_id: str | None) -> list[dict]:
-    key = _owner_key(user, client_id)
+def list_history(user: dict | None, client_ip: str | None) -> list[dict]:
+    key = _owner_key(user, client_ip)
     with _LOCK:
         data = _read_json(HISTORY_FILE, {})
         items = data.get(key) or []
     return sorted(items, key=lambda x: float(x.get("updated_at", 0)), reverse=True)[:80]
 
 
-def upsert_history(user: dict | None, client_id: str | None, entry: dict) -> list[dict]:
-    key = _owner_key(user, client_id)
+def upsert_history(user: dict | None, client_ip: str | None, entry: dict) -> list[dict]:
+    key = _owner_key(user, client_ip)
     item_id = str(entry.get("id") or entry.get("job_id") or "").strip()
     url = str(entry.get("url") or "").strip()
     if not url:
-        return list_history(user, client_id)
+        return list_history(user, client_ip)
     if not item_id:
         item_id = hashlib.sha1(url.encode("utf-8")).hexdigest()[:10]
 
@@ -193,8 +387,8 @@ def upsert_history(user: dict | None, client_id: str | None, entry: dict) -> lis
         return data[key]
 
 
-def delete_history(user: dict | None, client_id: str | None, item_id: str | None = None) -> list[dict]:
-    key = _owner_key(user, client_id)
+def delete_history(user: dict | None, client_ip: str | None, item_id: str | None = None) -> list[dict]:
+    key = _owner_key(user, client_ip)
     with _LOCK:
         data = _read_json(HISTORY_FILE, {})
         if item_id:

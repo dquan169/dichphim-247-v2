@@ -1,10 +1,11 @@
-/* Dịch Phim Live – frontend (Giáng Sinh 2027 & Tết Đinh Mùi 2027) */
+/* Dịch Phim Live · dquan169-dichphim (Giáng Sinh 2027 & Tết Đinh Mùi 2027) */
 (() => {
   "use strict";
   const $ = (s) => document.querySelector(s);
   const LANGS = { vi: "Tiếng Việt", en: "English", zh: "中文", ja: "日本語", ko: "한국어", th: "ไทย", id: "Bahasa Indonesia", fr: "Français", es: "Español" };
   const DEFAULTS = {
     voice: "auto", female_voice: "hoaimy", male_voice: "namminh", ai_voice: "ai_review", dub_style: "natural",
+    dub_speed: 1.0,
     audio_mode: "separate", chunk_seconds: "15",
     target_lang: "vi", sub_mode: "both", sub_size: "100",
     dub_vol: 120, orig_vol: 35, vol_v2: true,
@@ -12,40 +13,32 @@
   };
   const NEED_SEGMENTS = 1;
   const ACTIVE_JOB_KEY = "dpl-active-job";
-  const HISTORY_KEY = "dpl-history";
+  const HISTORY_KEY_PREFIX = "dpl-history-v2:";
   const AUTH_KEY = "dpl-auth";
-  const CLIENT_ID_KEY = "dpl-client-id";
+  const ADMIN_TOKEN_KEY = "dpl-admin-token";
 
-  // ---------------- persistent browser vault (tự lưu API mãi mãi trên thiết bị) ----------------
-  let vault = { gemini_api_key: "", gemini_model: "gemini-3.5-flash-lite", cookies_text: "", api_base: "" };
+  // Xoá sạch kho API công khai cũ trên trình duyệt khách (từ bản mới chỉ chủ sở hữu mới được cấu hình API)
   try {
-    const raw = JSON.parse(localStorage.getItem("dpl-vault") || "{}");
-    if (raw && typeof raw === "object") Object.assign(vault, raw);
-    const legacyBase = localStorage.getItem("dpl-api-base");
-    if (legacyBase && !vault.api_base) vault.api_base = legacyBase;
+    localStorage.removeItem("dpl-vault");
+    localStorage.removeItem("dpl-api-base");
   } catch { /* ignore */ }
-  function saveVault() {
+
+  let adminToken = "";
+  try { adminToken = sessionStorage.getItem(ADMIN_TOKEN_KEY) || ""; } catch { /* ignore */ }
+  function saveAdminToken(tok) {
+    adminToken = String(tok || "").trim();
     try {
-      localStorage.setItem("dpl-vault", JSON.stringify(vault));
-      if (vault.api_base) localStorage.setItem("dpl-api-base", vault.api_base);
-      else localStorage.removeItem("dpl-api-base");
+      if (adminToken) sessionStorage.setItem(ADMIN_TOKEN_KEY, adminToken);
+      else sessionStorage.removeItem(ADMIN_TOKEN_KEY);
     } catch { /* ignore */ }
   }
-  function maskKey(k) {
-    if (!k) return null;
-    return k.length >= 6 ? `••••${k.slice(-4)}` : "••••";
+  function adminHeaders(extra = {}) {
+    const h = { ...extra };
+    if (adminToken) h["X-Admin-Token"] = adminToken;
+    return h;
   }
 
-  let clientId = "";
-  try {
-    clientId = localStorage.getItem(CLIENT_ID_KEY) || "";
-    if (!clientId) {
-      clientId = "g_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-      localStorage.setItem(CLIENT_ID_KEY, clientId);
-    }
-  } catch {
-    clientId = "g_session";
-  }
+  let authProviders = { google: false, facebook: false };
 
   let auth = { token: "", user: null };
   try {
@@ -61,7 +54,7 @@
     } catch { /* ignore */ }
   }
   function authHeaders(extra = {}) {
-    const h = { "X-Client-Id": clientId, ...extra };
+    const h = { ...extra };
     if (auth.token) h["Authorization"] = `Bearer ${auth.token}`;
     return h;
   }
@@ -69,10 +62,7 @@
   let apiBase = "";
   let backendOnline = false;
   let healthRetryTimer = null;
-  let syncedVaultToServer = false;
   const api = (path) => `${apiBase}${path}`;
-
-  const isEphemeralTunnel = (u) => /\.(lhr\.life|trycloudflare\.com)(:\d+)?(\/|$)/i.test(String(u || ""));
 
   async function fetchBackendJson() {
     try {
@@ -85,15 +75,7 @@
     return "";
   }
 
-  async function resolveApiBase(forceBackendJson = false) {
-    if (vault.api_base && isEphemeralTunnel(vault.api_base)) {
-      vault.api_base = "";
-      saveVault();
-    }
-    if (!forceBackendJson && vault.api_base && vault.api_base.trim()) {
-      apiBase = vault.api_base.trim().replace(/\/+$/, "");
-      return apiBase;
-    }
+  async function resolveApiBase() {
     if (location.hostname.endsWith(".hf.space")) {
       const cfg = await fetchBackendJson();
       if (cfg) {
@@ -110,6 +92,7 @@
     seasonBadge: $("#season-badge"), heroLead: $("#hero-lead"), footGreeting: $("#foot-greeting"),
     hero: $("#hero"), watch: $("#watch"), form: $("#url-form"), input: $("#url-input"), submit: $("#submit-btn"),
     notice: $("#config-notice"), hint: $("#settings-hint"), sys: $("#sys-status"), newBtn: $("#new-btn"),
+    openLoginBtn: $("#open-login-btn"), topbarLoginLabel: $("#topbar-login-label"),
     recentStrip: $("#recent-strip"), recentCards: $("#recent-cards"), openHistoryFromHero: $("#open-history-from-hero"),
     video: $("#video"), ytHost: $("#yt-player-host"), player: $("#player-wrap"), subOrig: $("#sub-orig"), subTr: $("#sub-tr"), subs: $("#sub-overlay"),
     status: $("#player-status"), statusTitle: $("#status-title"), statusDetail: $("#status-detail"),
@@ -122,6 +105,7 @@
     toolbarFsBtn: $("#toolbar-fs-btn"), toolbarFsLabel: $("#toolbar-fs-label"),
     fsMixerBtn: $("#fs-mixer-btn"), fsMixerPop: $("#fs-mixer-pop"),
     fsDubVol: $("#fs-dub-vol"), fsDubVal: $("#fs-dub-val"), fsOrigVol: $("#fs-orig-vol"), fsOrigVal: $("#fs-orig-val"),
+    fsDubSpeed: $("#fs-dub-speed"), fsDubSpeedVal: $("#fs-dub-speed-val"),
     dubVol: $("#dub-vol"), dubVolVal: $("#dub-vol-val"), dubMuteBtn: $("#dub-mute-btn"),
     origVol: $("#orig-vol"), origVolVal: $("#orig-vol-val"), origMuteBtn: $("#orig-mute-btn"),
     title: $("#video-title"), sub: $("#video-sub"), download: $("#download-btn"), stop: $("#stop-btn"),
@@ -129,30 +113,45 @@
     logs: $("#logs"), statDone: $("#stat-done"), statSpeed: $("#stat-speed"), statBuffer: $("#stat-buffer"),
     lang: $("#target-lang"),
     femaleVoice: $("#female-voice"), maleVoice: $("#male-voice"), aiVoice: $("#ai-voice"),
-    fieldFemale: $("#field-female-voice"), fieldMale: $("#field-male-voice"), fieldAi: $("#field-ai-voice"), fieldStyle: $("#field-style"),
+    fieldFemale: $("#field-female-voice"), fieldMale: $("#field-male-voice"), fieldAi: $("#field-ai-voice"),
+    fieldStyle: $("#field-style"), fieldDubSpeed: $("#field-dub-speed"),
+    dubSpeed: $("#dub-speed"), dubSpeedVal: $("#dub-speed-val"),
     previewFemaleBtn: $("#preview-female-btn"), previewMaleBtn: $("#preview-male-btn"), previewAiBtn: $("#preview-ai-btn"),
     watchVoiceBar: $("#watch-voice-bar"), liveVoiceStatus: $("#live-voice-status"),
     watchFemaleVoice: $("#watch-female-voice"), watchMaleVoice: $("#watch-male-voice"),
     watchAiVoice: $("#watch-ai-voice"), watchDubStyle: $("#watch-dub-style"),
-    wslotFemale: $("#wslot-female"), wslotMale: $("#wslot-male"), wslotAi: $("#wslot-ai"), wslotStyle: $("#wslot-style"),
+    watchDubSpeed: $("#watch-dub-speed"), watchDubSpeedVal: $("#watch-dub-speed-val"),
+    wslotFemale: $("#wslot-female"), wslotMale: $("#wslot-male"), wslotAi: $("#wslot-ai"),
+    wslotStyle: $("#wslot-style"), wslotSpeed: $("#wslot-speed"),
     fxToggleBtn: $("#fx-toggle-btn"), fxToggleLabel: $("#fx-toggle-label"),
     festiveCanvas: $("#festive-canvas"),
     menuBtn: $("#menu-btn"), menuUserDot: $("#menu-user-dot"),
     drawerBackdrop: $("#drawer-backdrop"), drawer: $("#side-drawer"), closeDrawerBtn: $("#close-drawer-btn"),
     drawerAvatar: $("#drawer-avatar"), drawerUserName: $("#drawer-user-name"), drawerUserSub: $("#drawer-user-sub"),
-    historyCountBadge: $("#history-count-badge"), historyList: $("#history-list"), clearHistoryBtn: $("#clear-history-btn"),
+    historyCountBadge: $("#history-count-badge"), historyScopeNote: $("#history-scope-note"),
+    historyList: $("#history-list"), clearHistoryBtn: $("#clear-history-btn"),
     accountLoggedIn: $("#account-logged-in"), accountGuestBox: $("#account-guest-box"),
-    profileAvatarLg: $("#profile-avatar-lg"), profileDisplayName: $("#profile-display-name"), profileUsername: $("#profile-username"),
+    profileAvatarLg: $("#profile-avatar-lg"), profileDisplayName: $("#profile-display-name"),
+    profileProviderPill: $("#profile-provider-pill"), profileUsername: $("#profile-username"),
     logoutBtn: $("#logout-btn"),
+    oauthGoogleBtn: $("#oauth-google-btn"), oauthFacebookBtn: $("#oauth-facebook-btn"), oauthHint: $("#oauth-hint"),
     authModeRegister: $("#auth-mode-register"), authModeLogin: $("#auth-mode-login"),
     authForm: $("#auth-form"), authDisplayWrap: $("#auth-display-wrap"),
     authDisplayName: $("#auth-display-name"), authUsername: $("#auth-username"), authPassword: $("#auth-password"),
     authMsg: $("#auth-msg"), authSubmitBtn: $("#auth-submit-btn"), useGuestBtn: $("#use-guest-btn"),
     drawerOpenConfigBtn: $("#drawer-open-config-btn"),
-    openCfg: $("#open-config-btn"), modal: $("#config-modal"), cfgForm: $("#config-form"),
-    closeCfg: $("#close-config-btn"), cancelCfg: $("#cancel-config-btn"), saveCfg: $("#save-config-btn"),
+    modal: $("#config-modal"), closeCfg: $("#close-config-btn"),
+    adminGateForm: $("#admin-gate-form"), adminPwInput: $("#admin-password-input"),
+    adminLoginMsg: $("#admin-login-msg"), adminUnlockBtn: $("#admin-unlock-btn"),
+    cancelAdminGateBtn: $("#cancel-admin-gate-btn"), adminLogoutBtn: $("#admin-logout-btn"),
+    adminSaveMsg: $("#admin-save-msg"),
+    cfgForm: $("#config-form"), cancelCfg: $("#cancel-config-btn"), saveCfg: $("#save-config-btn"),
     cfgKey: $("#cfg-gemini-key"), cfgModel: $("#cfg-gemini-model"), cfgKeyBadge: $("#cfg-key-badge"),
-    cfgApiBase: $("#cfg-api-base"), cfgServerBadge: $("#cfg-server-badge"),
+    cfgGoogleId: $("#cfg-google-id"), cfgGoogleSecret: $("#cfg-google-secret"),
+    cfgGoogleBadge: $("#cfg-google-badge"), cfgGoogleRedirect: $("#cfg-google-redirect"),
+    cfgFbId: $("#cfg-fb-id"), cfgFbSecret: $("#cfg-fb-secret"),
+    cfgFbBadge: $("#cfg-fb-badge"), cfgFbRedirect: $("#cfg-fb-redirect"),
+    cfgNewAdminPw: $("#cfg-new-admin-pw"), cfgAdminPwBadge: $("#cfg-admin-pw-badge"),
     clearKeyBtn: $("#clear-key-btn"), cfgCookiesText: $("#cfg-cookies-text"),
     cfgCookiesFile: $("#cfg-cookies-file"), cfgCookiesBadge: $("#cfg-cookies-badge"), clearCookiesBtn: $("#clear-cookies-btn"),
   };
@@ -172,9 +171,11 @@
   }
   settings.dub_vol = Number.isFinite(+settings.dub_vol) ? Math.max(0, Math.min(200, +settings.dub_vol)) : 120;
   settings.orig_vol = Number.isFinite(+settings.orig_vol) ? Math.max(0, Math.min(100, +settings.orig_vol)) : 35;
+  settings.dub_speed = Number.isFinite(+settings.dub_speed)
+    ? Math.round(Math.max(0.75, Math.min(1.50, +settings.dub_speed)) * 100) / 100
+    : 1.0;
   if (!["auto", "female", "male", "ai", "off"].includes(settings.voice)) settings.voice = "auto";
   if (!settings.ai_voice) settings.ai_voice = "ai_review";
-  // Tự nâng cấp mã chủ đề cũ sang 2 diện mạo mới Giáng Sinh 2027 & Tết 2027
   if (settings.theme === "noel") settings.theme = "noel2027";
   else if (settings.theme === "festive" || settings.theme === "tet") settings.theme = "tet2027";
   if (!["noel2027", "tet2027"].includes(settings.theme)) settings.theme = "tet2027";
@@ -516,15 +517,40 @@
     el.video.hidden = false;
   }
 
-  // ---------------- Lịch sử xem & lưu phiên đang xem (không mất khi F5) ----------------
+  // ---------------- Lịch sử xem tách riêng tuyệt đối theo từng IP (Khách) & từng Tài khoản ----------------
+  function historyStorageKey() {
+    if (auth && auth.token && auth.user && auth.user.username) {
+      return `${HISTORY_KEY_PREFIX}u:${auth.user.username}`;
+    }
+    return `${HISTORY_KEY_PREFIX}ip-guest`;
+  }
+
   let historyItems = [];
-  try {
-    const rawH = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
-    if (Array.isArray(rawH)) historyItems = rawH;
-  } catch { historyItems = []; }
+  function loadLocalHistoryBucket() {
+    historyItems = [];
+    try {
+      const rawH = JSON.parse(localStorage.getItem(historyStorageKey()) || "[]");
+      if (Array.isArray(rawH)) historyItems = rawH;
+    } catch { historyItems = []; }
+  }
+  loadLocalHistoryBucket();
 
   function saveLocalHistory() {
-    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(historyItems.slice(0, 60))); } catch { /* ignore */ }
+    try { localStorage.setItem(historyStorageKey(), JSON.stringify(historyItems.slice(0, 60))); } catch { /* ignore */ }
+  }
+
+  function updateHistoryScopeLabel(labelText = null) {
+    if (!el.historyScopeNote) return;
+    if (labelText) {
+      el.historyScopeNote.textContent = labelText;
+      return;
+    }
+    if (auth && auth.token && auth.user) {
+      const p = auth.user.provider === "google" ? "Google" : (auth.user.provider === "facebook" ? "Facebook" : "tài khoản");
+      el.historyScopeNote.textContent = `Lịch sử riêng của ${p} @${auth.user.username}`;
+    } else {
+      el.historyScopeNote.textContent = "Lịch sử riêng theo IP thiết bị hiện tại";
+    }
   }
 
   function loadActiveJobSnapshot() {
@@ -596,7 +622,7 @@
     if (!force && now - lastServerHistoryPush < 5500) return;
     lastServerHistoryPush = now;
     try {
-      await fetch(api("/api/history"), {
+      const r = await fetch(api("/api/history"), {
         method: "POST",
         headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
@@ -615,32 +641,25 @@
           updated_at: entry.updated_at || (Date.now() / 1000),
         }),
       });
+      if (r.ok) {
+        const d = await r.json().catch(() => null);
+        if (d && d.scope_label) updateHistoryScopeLabel(d.scope_label);
+      }
     } catch { /* giữ chắc chắn trong localStorage */ }
   }
 
   async function refreshHistoryFromServer() {
+    updateHistoryScopeLabel();
     if (!backendOnline) { renderHistoryUi(); return; }
     try {
       const r = await fetch(api("/api/history"), { headers: authHeaders(), cache: "no-store" });
       if (!r.ok) return;
       const d = await r.json();
+      if (d.scope_label) updateHistoryScopeLabel(d.scope_label);
       const remote = Array.isArray(d.items) ? d.items : [];
-      const map = new Map();
-      for (const it of [...historyItems, ...remote]) {
-        if (!it || !it.url) continue;
-        const k = it.url;
-        const prev = map.get(k);
-        if (!prev || Number(it.updated_at || 0) >= Number(prev.updated_at || 0)) {
-          map.set(k, {
-            ...(prev || {}),
-            ...it,
-            title: (it.title && it.title !== "Đang lấy thông tin…") ? it.title : ((prev && prev.title) || it.title || it.url),
-            thumbnail: it.thumbnail || (prev && prev.thumbnail) || null,
-            last_time: Math.max(Number(it.last_time || 0), Number((prev && prev.last_time) || 0)),
-          });
-        }
-      }
-      historyItems = [...map.values()]
+      // Máy chủ quản lý rạch ròi theo từng IP (Khách) hoặc từng Tài khoản → thay thẳng theo dữ liệu máy chủ
+      historyItems = remote
+        .filter((it) => it && it.url)
         .sort((a, b) => Number(b.updated_at || 0) - Number(a.updated_at || 0))
         .slice(0, 60);
       saveLocalHistory();
@@ -842,6 +861,9 @@
     document.body.classList.remove("drawer-open");
   }
 
+  el.openLoginBtn?.addEventListener("click", () => {
+    openDrawer("account");
+  });
   el.menuBtn.addEventListener("click", () => {
     if (el.drawer.hidden) openDrawer(); else closeDrawer();
   });
@@ -855,26 +877,65 @@
     openConfigModal();
   });
 
-  // ---------------- Tài khoản tuỳ chọn / Chế độ Khách ----------------
+  // ---------------- Cổng đăng nhập dquan169-dichphim (Google · Facebook · Tài khoản · Khách) ----------------
+  function setAvatarContent(node, initial, avatarUrl) {
+    if (!node) return;
+    if (avatarUrl && /^https?:\/\//i.test(avatarUrl)) {
+      const img = document.createElement("img");
+      img.src = avatarUrl;
+      img.alt = "";
+      img.referrerPolicy = "no-referrer";
+      img.onerror = () => { node.textContent = initial; };
+      node.replaceChildren(img);
+    } else {
+      node.textContent = initial;
+    }
+  }
+
   function renderAuthUi() {
     const authed = Boolean(auth.token && auth.user);
     const name = authed ? (auth.user.display_name || auth.user.username) : "Chế độ Khách";
     const initial = (authed ? name.trim().charAt(0) : "K").toUpperCase();
+    const avatarUrl = authed ? (auth.user.avatar || "") : "";
+    const prov = authed ? (auth.user.provider || "local") : "";
 
-    el.menuUserDot.textContent = initial;
+    setAvatarContent(el.menuUserDot, initial, avatarUrl);
     el.menuUserDot.classList.toggle("authed", authed);
-    el.drawerAvatar.textContent = initial;
+    setAvatarContent(el.drawerAvatar, initial, avatarUrl);
     el.drawerAvatar.classList.toggle("authed", authed);
     el.drawerUserName.textContent = name;
-    el.drawerUserSub.textContent = authed ? `@${auth.user.username} · Đã đồng bộ lịch sử` : "Dùng miễn phí, không cần tài khoản";
+    el.drawerUserSub.textContent = authed
+      ? `@${auth.user.username} · Lịch sử tài khoản riêng`
+      : "Khách · Lịch sử lưu riêng theo IP";
+
+    if (el.topbarLoginLabel) {
+      el.topbarLoginLabel.textContent = authed ? name.split(" ")[0].slice(0, 14) : "Đăng nhập";
+    }
 
     el.accountLoggedIn.hidden = !authed;
     el.accountGuestBox.hidden = authed;
     if (authed) {
-      el.profileAvatarLg.textContent = initial;
+      setAvatarContent(el.profileAvatarLg, initial, avatarUrl);
       el.profileDisplayName.textContent = name;
       el.profileUsername.textContent = `@${auth.user.username}`;
+      if (el.profileProviderPill) {
+        if (prov === "google" || prov === "facebook") {
+          el.profileProviderPill.textContent = prov === "google" ? "Google" : "Facebook";
+          el.profileProviderPill.classList.toggle("google", prov === "google");
+          el.profileProviderPill.hidden = false;
+        } else {
+          el.profileProviderPill.hidden = true;
+        }
+      }
     }
+    updateHistoryScopeLabel();
+  }
+
+  function switchHistoryBucket() {
+    loadLocalHistoryBucket();
+    updateHistoryScopeLabel();
+    renderHistoryUi();
+    return refreshHistoryFromServer();
   }
 
   function setAuthMode(mode) {
@@ -893,12 +954,88 @@
     el.authMsg.hidden = false;
   }
 
+  function showOAuthHint(text) {
+    if (!el.oauthHint) return;
+    if (!text) { el.oauthHint.hidden = true; return; }
+    el.oauthHint.textContent = text;
+    el.oauthHint.hidden = false;
+  }
+
+  async function startOAuthLogin(provider) {
+    showOAuthHint("");
+    el.authMsg.hidden = true;
+    await resolveApiBase();
+    if (!backendOnline) {
+      showOAuthHint("Đang kết nối lại máy chủ đăng nhập. Vui lòng thử lại sau vài giây.");
+      return;
+    }
+    if (!authProviders[provider]) {
+      const pname = provider === "google" ? "Google" : "Facebook";
+      showOAuthHint(`Đăng nhập ${pname} đang chờ chủ web kích hoạt trong mục Quản trị. Bạn có thể tạo tài khoản nhanh bên dưới ngay lập tức!`);
+      return;
+    }
+    const cleanReturn = `${location.origin}${location.pathname}${location.search}`;
+    location.href = api(`/api/auth/oauth/${provider}/start?return_to=${encodeURIComponent(cleanReturn)}`);
+  }
+
+  el.oauthGoogleBtn?.addEventListener("click", () => startOAuthLogin("google"));
+  el.oauthFacebookBtn?.addEventListener("click", () => startOAuthLogin("facebook"));
+
+  async function handleOAuthReturn() {
+    const rawHash = (location.hash || "").replace(/^#/, "");
+    if (!rawHash) return false;
+    if (rawHash === "login") {
+      try { history.replaceState(null, "", location.pathname + location.search); } catch { /* ignore */ }
+      openDrawer("account");
+      return true;
+    }
+    if (!rawHash.includes("oauth_token=") && !rawHash.includes("oauth_error=")) return false;
+    const params = new URLSearchParams(rawHash);
+    const tok = params.get("oauth_token");
+    const err = params.get("oauth_error");
+    const prov = params.get("oauth_provider") || "";
+    try { history.replaceState(null, "", location.pathname + location.search); } catch { /* ignore */ }
+
+    if (err) {
+      openDrawer("account");
+      showOAuthHint(err);
+      return true;
+    }
+    if (tok) {
+      try {
+        await resolveApiBase();
+        const r = await fetch(api("/api/auth/me"), {
+          headers: { Authorization: `Bearer ${tok}` },
+          cache: "no-store",
+        });
+        if (r.ok) {
+          const d = await r.json();
+          if (d.authenticated && d.user) {
+            auth = { token: tok, user: d.user };
+            saveAuth();
+            renderAuthUi();
+            await switchHistoryBucket();
+            openDrawer("account");
+            const lbl = prov === "google" ? "Google" : (prov === "facebook" ? "Facebook" : "tài khoản");
+            showAuthMsg(`Đã đăng nhập thành công bằng ${lbl}!`, true);
+            return true;
+          }
+        }
+      } catch { /* ignore */ }
+      openDrawer("account");
+      showOAuthHint("Không hoàn tất được phiên đăng nhập. Vui lòng thử lại.");
+      return true;
+    }
+    return false;
+  }
+
   el.authModeRegister.addEventListener("click", () => setAuthMode("register"));
   el.authModeLogin.addEventListener("click", () => setAuthMode("login"));
 
   el.authForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     el.authMsg.hidden = true;
+    showOAuthHint("");
     el.authSubmitBtn.disabled = true;
     try {
       await resolveApiBase();
@@ -922,7 +1059,7 @@
       el.authPassword.value = "";
       renderAuthUi();
       showAuthMsg(authMode === "register" ? "Đã tạo tài khoản và đăng nhập thành công!" : "Đăng nhập thành công!", true);
-      await refreshHistoryFromServer();
+      await switchHistoryBucket();
     } catch (err) {
       const msg = /Failed to fetch|NetworkError/i.test(String(err.message || err))
         ? "Chưa kết nối được máy chủ tài khoản. Bạn vẫn có thể tiếp tục ở chế độ Khách ngay bây giờ."
@@ -937,6 +1074,7 @@
     auth = { token: "", user: null };
     saveAuth();
     renderAuthUi();
+    switchHistoryBucket();
     closeDrawer();
   });
 
@@ -944,7 +1082,7 @@
     auth = { token: "", user: null };
     saveAuth();
     renderAuthUi();
-    refreshHistoryFromServer();
+    switchHistoryBucket();
   });
 
   async function verifySavedAuth() {
@@ -959,6 +1097,7 @@
       } else {
         auth = { token: "", user: null };
         saveAuth();
+        loadLocalHistoryBucket();
       }
       renderAuthUi();
     } catch { /* giữ nguyên trạng thái */ }
@@ -1224,7 +1363,8 @@
     btn.classList.add("playing");
     btn.querySelector("span").textContent = "Đang tải…";
     previewBtnActive = btn;
-    const url = api(`/api/voice-preview?preset=${encodeURIComponent(presetId)}&style=${encodeURIComponent(settings.dub_style)}`);
+    const spd = Number(settings.dub_speed || 1.0).toFixed(2);
+    const url = api(`/api/voice-preview?preset=${encodeURIComponent(presetId)}&style=${encodeURIComponent(settings.dub_style)}&speed=${encodeURIComponent(spd)}`);
     let blob = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -1342,6 +1482,19 @@
       b.disabled = voiceOff || b.dataset.locked === "1";
     });
 
+    const spd = Math.round(Math.max(0.75, Math.min(1.50, Number(settings.dub_speed || 1.0))) * 100) / 100;
+    settings.dub_speed = spd;
+    if (el.dubSpeed) {
+      el.dubSpeed.value = spd.toFixed(2);
+      el.dubSpeed.disabled = voiceOff;
+    }
+    if (el.dubSpeedVal) el.dubSpeedVal.textContent = formatDubSpeed(spd);
+    if (el.fieldDubSpeed) el.fieldDubSpeed.classList.toggle("is-dimmed", voiceOff);
+    document.querySelectorAll("[data-speed-val]").forEach((b) => {
+      b.disabled = voiceOff;
+      b.setAttribute("aria-pressed", String(Math.abs(Number(b.dataset.speedVal) - spd) < 0.01));
+    });
+
     if (voiceOff) {
       el.hint.textContent = "Giữ nguyên 100% âm thanh gốc, chỉ hiển thị phụ đề song ngữ trực tiếp.";
     } else {
@@ -1361,10 +1514,24 @@
       const modeTxt = settings.audio_mode === "separate"
         ? "tách nhạc nền AI Demucs"
         : settings.audio_mode === "duck" ? "giảm nhỏ tiếng gốc" : "tắt mặc định tiếng gốc";
-      el.hint.textContent = `${pairTxt} · ${styleNames[settings.dub_style] || styleNames.natural} · ${modeTxt}.`;
+      const spdTxt = Math.abs(spd - 1.0) >= 0.02 ? ` · tốc độ ${spd.toFixed(2)}x` : "";
+      el.hint.textContent = `${pairTxt}${spdTxt} · ${styleNames[settings.dub_style] || styleNames.natural} · ${modeTxt}.`;
     }
     updateDownloadLink();
     renderVolumeUi();
+  }
+
+  function formatDubSpeed(v) {
+    const s = Math.round(Math.max(0.75, Math.min(1.50, Number(v || 1.0))) * 100) / 100;
+    const tag = s <= 0.80 ? "Rất chậm" : s < 0.96 ? "Chậm" : s <= 1.04 ? "Chuẩn" : s <= 1.20 ? "Nhanh" : s <= 1.35 ? "Rất nhanh" : "Siêu nhanh";
+    return `${s.toFixed(2)}x · ${tag}`;
+  }
+
+  function applyHomeDubSpeed(rawVal) {
+    const spd = Math.round(Math.max(0.75, Math.min(1.50, Number(rawVal || 1.0))) * 100) / 100;
+    settings.dub_speed = spd;
+    save();
+    renderSettings();
   }
 
   document.querySelectorAll(".seg[data-name]").forEach((seg) => {
@@ -1390,26 +1557,34 @@
   el.femaleVoice.addEventListener("change", () => { settings.female_voice = el.femaleVoice.value; save(); renderSettings(); });
   el.maleVoice.addEventListener("change", () => { settings.male_voice = el.maleVoice.value; save(); renderSettings(); });
   el.aiVoice.addEventListener("change", () => { settings.ai_voice = el.aiVoice.value; save(); renderSettings(); });
+  el.dubSpeed?.addEventListener("input", () => applyHomeDubSpeed(el.dubSpeed.value));
+  el.dubSpeed?.addEventListener("change", () => applyHomeDubSpeed(el.dubSpeed.value));
+  document.querySelectorAll("[data-speed-val]").forEach((btn) => {
+    btn.addEventListener("click", () => applyHomeDubSpeed(btn.dataset.speedVal));
+  });
   el.size.addEventListener("input", () => { settings.sub_size = el.size.value; save(); renderSettings(); });
 
-  // ---------------- Đổi giọng thuyết minh & Tiếng AI trực tiếp trong lúc đang xem ----------------
+  // ---------------- Đổi giọng thuyết minh, tốc độ & Tiếng AI trực tiếp trong lúc đang xem ----------------
   let liveVoiceBusy = false;
 
   function voiceSummaryText(opts) {
     if (!opts) return "Sẵn sàng";
     if (opts.voice === "off") return "Chỉ phụ đề (đã tắt tiếng thuyết minh)";
+    const spd = Math.round(Math.max(0.75, Math.min(1.50, Number(opts.dub_speed ?? settings.dub_speed ?? 1.0))) * 100) / 100;
+    const spdSuffix = Math.abs(spd - 1.0) >= 0.02 ? ` · ${spd.toFixed(2)}x` : "";
     if (opts.voice === "ai") {
       const lbl = selectedOptionText(el.watchAiVoice);
-      return lbl.startsWith("CapCut") ? lbl : `Tiếng AI · ${lbl}`;
+      return `${lbl.startsWith("CapCut") ? lbl : `Tiếng AI · ${lbl}`}${spdSuffix}`;
     }
-    if (opts.voice === "female") return `Giọng Nữ · ${selectedOptionText(el.watchFemaleVoice)}`;
-    if (opts.voice === "male") return `Giọng Nam · ${selectedOptionText(el.watchMaleVoice)}`;
-    return `Nam & Nữ · ${selectedOptionText(el.watchFemaleVoice)} + ${selectedOptionText(el.watchMaleVoice)}`;
+    if (opts.voice === "female") return `Giọng Nữ · ${selectedOptionText(el.watchFemaleVoice)}${spdSuffix}`;
+    if (opts.voice === "male") return `Giọng Nam · ${selectedOptionText(el.watchMaleVoice)}${spdSuffix}`;
+    return `Nam & Nữ · ${selectedOptionText(el.watchFemaleVoice)} + ${selectedOptionText(el.watchMaleVoice)}${spdSuffix}`;
   }
 
   function syncWatchVoiceUi(statusText = null, stateClass = "") {
     const opts = (job && job.options) ? job.options : settings;
     const v = opts.voice || "auto";
+    const spd = Math.round(Math.max(0.75, Math.min(1.50, Number(opts.dub_speed ?? settings.dub_speed ?? 1.0))) * 100) / 100;
     document.querySelectorAll('[data-watch-seg="voice"] button').forEach((b) => {
       b.setAttribute("aria-checked", String(b.dataset.value === v));
     });
@@ -1417,6 +1592,10 @@
     el.watchMaleVoice.value = opts.male_voice || settings.male_voice;
     el.watchAiVoice.value = opts.ai_voice || settings.ai_voice || "ai_review";
     el.watchDubStyle.value = opts.dub_style || settings.dub_style || "natural";
+    if (el.watchDubSpeed) el.watchDubSpeed.value = spd.toFixed(2);
+    if (el.watchDubSpeedVal) el.watchDubSpeedVal.textContent = formatDubSpeed(spd);
+    if (el.fsDubSpeed) el.fsDubSpeed.value = spd.toFixed(2);
+    if (el.fsDubSpeedVal) el.fsDubSpeedVal.textContent = `${spd.toFixed(2)}x`;
 
     const isVi = (opts.target_lang || settings.target_lang) === "vi";
     const voiceOff = v === "off";
@@ -1433,6 +1612,13 @@
     el.wslotAi.classList.toggle("is-dimmed", !aiOn);
     el.watchDubStyle.disabled = voiceOff;
     el.wslotStyle.classList.toggle("is-dimmed", voiceOff);
+    if (el.watchDubSpeed) el.watchDubSpeed.disabled = voiceOff;
+    if (el.fsDubSpeed) el.fsDubSpeed.disabled = voiceOff;
+    if (el.wslotSpeed) el.wslotSpeed.classList.toggle("is-dimmed", voiceOff);
+    document.querySelectorAll("[data-watch-speed]").forEach((b) => {
+      b.disabled = voiceOff;
+      b.setAttribute("aria-pressed", String(Math.abs(Number(b.dataset.watchSpeed) - spd) < 0.01));
+    });
 
     el.liveVoiceStatus.classList.remove("working", "ok");
     if (statusText) {
@@ -1452,6 +1638,9 @@
 
   function applyLiveVoiceChange(partial) {
     ensureAudioContext(true);
+    if (partial.dub_speed !== undefined) {
+      partial.dub_speed = Math.round(Math.max(0.75, Math.min(1.50, Number(partial.dub_speed || 1.0))) * 100) / 100;
+    }
     Object.assign(settings, partial);
     save();
     renderSettings();
@@ -1469,11 +1658,10 @@
       if (jobOrigOverride === 100 && settings.audio_mode !== "separate") {
         jobOrigOverride = null;
       }
-      // Bật lại tiếng ngay nếu đang từ "off" quay lại (dùng buffer hiện có trong lúc chờ giọng mới tải xong!)
       syncDualAudio(true);
     }
     renderVolumeUi();
-    syncWatchVoiceUi(job.options.voice === "off" ? "Đã tắt giọng thuyết minh · chỉ hiện phụ đề" : "Đang chuyển giọng mượt…", job.options.voice === "off" ? "ok" : "working");
+    syncWatchVoiceUi(job.options.voice === "off" ? "Đã tắt giọng thuyết minh · chỉ hiện phụ đề" : "Đang cập nhật giọng & tốc độ…", job.options.voice === "off" ? "ok" : "working");
 
     const seq = ++voiceReqSeq;
     const reqJobId = job.id;
@@ -1488,6 +1676,7 @@
           male_voice: job.options.male_voice,
           ai_voice: job.options.ai_voice || settings.ai_voice,
           dub_style: job.options.dub_style || settings.dub_style,
+          dub_speed: Number(job.options.dub_speed ?? settings.dub_speed ?? 1.0),
           current_time: started ? getPlayerTime() : 0,
         };
         const postVoice = async () => {
@@ -1507,10 +1696,10 @@
         let res;
         try {
           res = await postVoice();
-          if (res.status >= 502 && res.status <= 504) throw new Error(`HTTP ${res.status}`);
+          if (res.status >= 500) throw new Error(`HTTP ${res.status}`);
         } catch (firstErr) {
           if (location.hostname.endsWith(".hf.space")) {
-            await resolveApiBase(true);
+            await resolveApiBase();
             res = await postVoice();
           } else {
             throw firstErr;
@@ -1539,7 +1728,7 @@
       } finally {
         if (seq === voiceReqSeq) liveVoiceBusy = false;
       }
-    }, 150);
+    }, 220);
   }
 
   document.querySelector('[data-watch-seg="voice"]')?.addEventListener("click", (e) => {
@@ -1551,6 +1740,20 @@
   el.watchMaleVoice.addEventListener("change", () => applyLiveVoiceChange({ male_voice: el.watchMaleVoice.value }));
   el.watchAiVoice.addEventListener("change", () => applyLiveVoiceChange({ ai_voice: el.watchAiVoice.value }));
   el.watchDubStyle.addEventListener("change", () => applyLiveVoiceChange({ dub_style: el.watchDubStyle.value }));
+  const onWatchSpeedInput = (val) => {
+    const spd = Math.round(Math.max(0.75, Math.min(1.50, Number(val || 1.0))) * 100) / 100;
+    if (el.watchDubSpeed) el.watchDubSpeed.value = spd.toFixed(2);
+    if (el.watchDubSpeedVal) el.watchDubSpeedVal.textContent = formatDubSpeed(spd);
+    if (el.fsDubSpeed) el.fsDubSpeed.value = spd.toFixed(2);
+    if (el.fsDubSpeedVal) el.fsDubSpeedVal.textContent = `${spd.toFixed(2)}x`;
+  };
+  el.watchDubSpeed?.addEventListener("input", () => onWatchSpeedInput(el.watchDubSpeed.value));
+  el.watchDubSpeed?.addEventListener("change", () => applyLiveVoiceChange({ dub_speed: el.watchDubSpeed.value }));
+  el.fsDubSpeed?.addEventListener("input", () => onWatchSpeedInput(el.fsDubSpeed.value));
+  el.fsDubSpeed?.addEventListener("change", () => applyLiveVoiceChange({ dub_speed: el.fsDubSpeed.value }));
+  document.querySelectorAll("[data-watch-speed]").forEach((btn) => {
+    btn.addEventListener("click", () => applyLiveVoiceChange({ dub_speed: btn.dataset.watchSpeed }));
+  });
 
   document.querySelectorAll(".sample-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
@@ -1560,36 +1763,12 @@
     });
   });
 
-  // ---------------- health, permanent API sync & config modal ----------------
+  // ---------------- health & Khu vực Quản trị Chủ sở hữu (chỉ Nguyễn Đình Quân mới mở khoá được) ----------------
   function chipEl(state, label, title) {
     const s = document.createElement("span");
     s.className = state; s.title = title;
     s.innerHTML = "<i></i>"; s.append(label);
     return s;
-  }
-
-  async function syncVaultIfNeeded(pub) {
-    if (syncedVaultToServer) return pub;
-    const payload = {};
-    if (vault.gemini_api_key && (!pub || !pub.has_gemini_key)) {
-      payload.gemini_api_key = vault.gemini_api_key;
-    }
-    if (vault.gemini_model && pub && pub.model !== vault.gemini_model && vault.gemini_api_key) {
-      payload.gemini_model = vault.gemini_model;
-    }
-    if (vault.cookies_text && (!pub || !pub.has_cookies)) {
-      payload.cookies_text = vault.cookies_text;
-    }
-    syncedVaultToServer = true;
-    if (Object.keys(payload).length === 0) return pub;
-    try {
-      const r = await fetch(api("/api/settings"), {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (r.ok) return await r.json();
-    } catch { /* ignore */ }
-    return pub;
   }
 
   function scheduleHealthRetry() {
@@ -1635,35 +1814,21 @@
       backendOnline = true;
       clearTimeout(healthRetryTimer);
 
-      const syncedPub = await syncVaultIfNeeded(h.settings);
-      const hasGemini = Boolean(h.gemini || (syncedPub && syncedPub.has_gemini_key) || vault.gemini_api_key);
-      const activeModel = (syncedPub && syncedPub.model) || h.model || vault.gemini_model;
+      authProviders = h.auth_providers || h.settings?.auth_providers || { google: false, facebook: false };
+      const hasGemini = Boolean(h.gemini || (h.settings && h.settings.has_gemini_key));
 
       el.sys.innerHTML = "";
       if (hasGemini) {
-        el.sys.append(chipEl("on", "Gemini AI", `Mô hình: ${activeModel} · API đã tự lưu`));
+        el.sys.append(chipEl("on", "Gemini AI", "Hệ thống AI trực tuyến · Đã bảo mật trên máy chủ"));
       } else if (h.whisper) {
-        el.sys.append(chipEl("standby", "Whisper Miễn phí", "Đang dùng Whisper dự phòng · Bấm Cấu hình để bật Gemini AI"));
+        el.sys.append(chipEl("standby", "Whisper AI", "Chế độ nhận dạng giọng nói tự động"));
       } else {
-        el.sys.append(chipEl("off", "Chưa có AI", "Cần cấu hình GEMINI_API_KEY"));
+        el.sys.append(chipEl("off", "Đang bảo trì", "Hệ thống AI tạm thời bảo trì"));
       }
       el.sys.append(chipEl(h.demucs ? "on" : "off", "Tách giọng AI", h.demucs ? "Demucs sẵn sàng" : "Giảm nhỏ tiếng gốc"));
-      if (h.cookies || (syncedPub && syncedPub.has_cookies)) {
-        el.sys.append(chipEl("on", "Cookies", "Đã nạp cookies.txt"));
-      }
 
-      if (!hasGemini && h.whisper) {
-        showNotice(
-          '<span>Chưa gắn <code>GEMINI_API_KEY</code> — bạn vẫn xem ngay bằng <b>Whisper miễn phí</b>, hoặc nhập Gemini Key một lần để lưu vĩnh viễn và dịch YouTube mượt hơn.</span>' +
-          '<button type="button" class="link-btn" id="notice-cfg-btn">Nhập Gemini API Key</button>'
-        );
-        $("#notice-cfg-btn")?.addEventListener("click", openConfigModal);
-      } else if (!hasGemini && !h.whisper) {
-        showNotice(
-          '<span>Máy chủ chưa có khoá Gemini. Hãy mở cấu hình để nhập <code>GEMINI_API_KEY</code>.</span>' +
-          '<button type="button" class="link-btn" id="notice-cfg-btn">Mở cấu hình</button>'
-        );
-        $("#notice-cfg-btn")?.addEventListener("click", openConfigModal);
+      if (!hasGemini && !h.whisper) {
+        showNotice("<span>Máy chủ AI đang bảo trì ngắn hạn. Vui lòng thử lại sau ít phút.</span>");
       } else {
         el.notice.hidden = true;
       }
@@ -1674,85 +1839,144 @@
         renderSettings();
       }
       if (h.voices) syncVoiceCatalog(h.voices);
-      syncModalStatus(syncedPub || h.settings);
-      verifySavedAuth();
+      await verifySavedAuth();
       refreshHistoryFromServer();
     } catch {
       backendOnline = false;
-      syncedVaultToServer = false;
       el.sys.innerHTML = "";
-      if (vault.gemini_api_key) {
-        el.sys.append(chipEl("on", `API đã lưu (${maskKey(vault.gemini_api_key)})`, "Khoá Gemini được lưu vĩnh viễn trên thiết bị, sẽ tự đồng bộ khi máy chủ trực tuyến"));
-      }
-      el.sys.append(chipEl("standby", "Đang kết nối lại máy chủ AI…", "Đang tự động kết nối lại sau mỗi 5 giây"));
+      el.sys.append(chipEl("standby", "Đang đánh thức máy chủ AI…", "Tự động kết nối lại sau mỗi 5 giây"));
       showNotice(
-        '<span>Giao diện <b>dquan169</b> chạy 24/7 và đã lưu cấu hình của bạn, nhưng máy chủ xử lý tạm nghỉ (tự kết nối lại sau 5 giây). Để chạy 24/7 không gián đoạn, gắn link Render/Koyeb trong Cấu hình.</span>' +
-        '<button type="button" class="link-btn" id="notice-retry-btn">Kết nối lại ngay</button>' +
-        '<button type="button" class="link-btn" id="notice-cfg-btn">Cấu hình máy chủ / API</button>'
+        '<span>Máy chủ <b>dquan169-dichphim</b> đang khởi động lại (thường mất 10–30 giây nếu vừa nghỉ), hệ thống tự kết nối lại sau 5 giây.</span>' +
+        '<button type="button" class="link-btn" id="notice-retry-btn">Kết nối lại ngay</button>'
       );
       $("#notice-retry-btn")?.addEventListener("click", async () => {
-        await resolveApiBase(true);
+        await resolveApiBase();
         loadHealth();
       });
-      $("#notice-cfg-btn")?.addEventListener("click", openConfigModal);
-      syncModalStatus(null);
       scheduleHealthRetry();
     }
   }
 
   function showNotice(html) { el.notice.innerHTML = html; el.notice.hidden = false; }
 
-  function syncModalStatus(pub) {
-    el.cfgModel.value = (pub && pub.model) || vault.gemini_model || "gemini-3.5-flash-lite";
-    el.cfgApiBase.value = vault.api_base || "";
-    if (vault.api_base) {
-      el.cfgServerBadge.textContent = "Máy chủ riêng 24/7";
-      el.cfgServerBadge.classList.add("active");
-    } else {
-      el.cfgServerBadge.textContent = backendOnline ? "Đang trực tuyến 24/7" : "Đang kết nối đám mây";
-      el.cfgServerBadge.classList.toggle("active", backendOnline);
-    }
+  function showAdminMsg(node, text, ok = false) {
+    if (!node) return;
+    if (!text) { node.hidden = true; return; }
+    node.textContent = text;
+    node.classList.toggle("ok", ok);
+    node.hidden = false;
+  }
 
-    if (pub && pub.has_gemini_key) {
-      const localNote = vault.gemini_api_key ? " & thiết bị" : "";
-      el.cfgKeyBadge.textContent = `Đã lưu vĩnh viễn${localNote} (${pub.masked_key})`;
-      el.cfgKeyBadge.classList.add("active");
-    } else if (vault.gemini_api_key) {
-      el.cfgKeyBadge.textContent = `Đã lưu trên thiết bị (${maskKey(vault.gemini_api_key)})`;
+  function setAdminModalUnlocked(unlocked) {
+    if (el.adminGateForm) el.adminGateForm.hidden = Boolean(unlocked);
+    if (el.cfgForm) el.cfgForm.hidden = !unlocked;
+    showAdminMsg(el.adminLoginMsg, "");
+    showAdminMsg(el.adminSaveMsg, "");
+  }
+
+  function populateAdminSettings(pub) {
+    if (!pub) return;
+    el.cfgModel.value = pub.model || "gemini-3.5-flash-lite";
+    if (pub.has_gemini_key) {
+      el.cfgKeyBadge.textContent = `Đã bảo mật trên máy chủ (${pub.masked_key || "••••"})`;
       el.cfgKeyBadge.classList.add("active");
     } else {
-      el.cfgKeyBadge.textContent = "Chưa cấu hình (dùng Whisper)";
+      el.cfgKeyBadge.textContent = "Chưa gắn key";
       el.cfgKeyBadge.classList.remove("active");
     }
-
-    if (pub && pub.has_cookies) {
+    if (pub.has_cookies) {
       el.cfgCookiesBadge.textContent = `Đã nạp (${pub.cookies_lines} dòng)`;
-      el.cfgCookiesBadge.classList.add("active");
-    } else if (vault.cookies_text) {
-      el.cfgCookiesBadge.textContent = "Đã lưu trên thiết bị";
       el.cfgCookiesBadge.classList.add("active");
     } else {
       el.cfgCookiesBadge.textContent = "Chưa có";
       el.cfgCookiesBadge.classList.remove("active");
     }
+    if (el.cfgAdminPwBadge) {
+      el.cfgAdminPwBadge.textContent = pub.has_custom_admin_password ? "Đã đặt mật khẩu riêng" : "Đang dùng khoá mặc định";
+      el.cfgAdminPwBadge.classList.toggle("active", Boolean(pub.has_custom_admin_password));
+    }
+    const oa = pub.oauth || {};
+    if (el.cfgGoogleId) el.cfgGoogleId.value = oa.google_client_id || "";
+    if (el.cfgGoogleSecret) el.cfgGoogleSecret.value = "";
+    if (el.cfgGoogleBadge) {
+      el.cfgGoogleBadge.textContent = oa.google_enabled ? "Đã bật Google" : "Chưa kích hoạt";
+      el.cfgGoogleBadge.classList.toggle("active", Boolean(oa.google_enabled));
+    }
+    if (el.cfgGoogleRedirect && oa.google_redirect_uri) el.cfgGoogleRedirect.textContent = oa.google_redirect_uri;
+
+    if (el.cfgFbId) el.cfgFbId.value = oa.facebook_app_id || "";
+    if (el.cfgFbSecret) el.cfgFbSecret.value = "";
+    if (el.cfgFbBadge) {
+      el.cfgFbBadge.textContent = oa.facebook_enabled ? "Đã bật Facebook" : "Chưa kích hoạt";
+      el.cfgFbBadge.classList.toggle("active", Boolean(oa.facebook_enabled));
+    }
+    if (el.cfgFbRedirect && oa.facebook_redirect_uri) el.cfgFbRedirect.textContent = oa.facebook_redirect_uri;
   }
 
   async function openConfigModal() {
     el.cfgKey.value = "";
     el.cfgCookiesText.value = "";
-    syncModalStatus(null);
-    try {
-      const r = await fetch(api("/api/settings"), { cache: "no-store" });
-      if (r.ok) syncModalStatus(await r.json());
-    } catch { /* giữ nguyên trạng thái đã lưu trong vault */ }
+    if (el.cfgNewAdminPw) el.cfgNewAdminPw.value = "";
+    if (el.adminPwInput) el.adminPwInput.value = "";
+    setAdminModalUnlocked(false);
+
+    if (adminToken) {
+      try {
+        await resolveApiBase();
+        const r = await fetch(api("/api/admin/settings"), {
+          headers: adminHeaders(),
+          cache: "no-store",
+        });
+        if (r.ok) {
+          populateAdminSettings(await r.json());
+          setAdminModalUnlocked(true);
+        } else {
+          saveAdminToken("");
+        }
+      } catch { /* giữ trạng thái khoá */ }
+    }
     el.modal.showModal();
   }
 
-  el.openCfg.addEventListener("click", openConfigModal);
-  el.errCookiesBtn.addEventListener("click", openConfigModal);
+  el.errCookiesBtn?.setAttribute("hidden", "");
   el.closeCfg.addEventListener("click", () => el.modal.close());
   el.cancelCfg.addEventListener("click", () => el.modal.close());
+  el.cancelAdminGateBtn?.addEventListener("click", () => el.modal.close());
   el.modal.addEventListener("click", (e) => { if (e.target === el.modal) el.modal.close(); });
+
+  el.adminGateForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const pw = (el.adminPwInput?.value || "").trim();
+    if (!pw) return;
+    showAdminMsg(el.adminLoginMsg, "");
+    el.adminUnlockBtn.disabled = true;
+    try {
+      await resolveApiBase();
+      const res = await fetch(api("/api/admin/login"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: pw }),
+      });
+      if (res.status === 404) {
+        throw new Error("Máy chủ Render chưa cập nhật bản mới (v2027p). Hãy bấm đồng bộ Render trước.");
+      }
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.detail || "Sai mật khẩu quản trị chủ web.");
+      saveAdminToken(d.admin_token);
+      el.adminPwInput.value = "";
+      populateAdminSettings(d.settings);
+      setAdminModalUnlocked(true);
+    } catch (err) {
+      showAdminMsg(err.message || "Không mở khoá được quyền Quản trị.", false);
+    } finally {
+      el.adminUnlockBtn.disabled = false;
+    }
+  });
+
+  el.adminLogoutBtn?.addEventListener("click", () => {
+    saveAdminToken("");
+    setAdminModalUnlocked(false);
+  });
 
   el.cfgCookiesFile.addEventListener("change", async () => {
     const f = el.cfgCookiesFile.files?.[0];
@@ -1760,58 +1984,75 @@
     el.cfgCookiesText.value = await f.text();
   });
 
-  el.clearKeyBtn.addEventListener("click", async () => {
-    vault.gemini_api_key = "";
-    saveVault();
-    try {
-      await fetch(api("/api/settings"), {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ gemini_api_key: "" }),
-      });
-    } catch { /* ignore */ }
+  async function postAdminSettings(payload) {
+    await resolveApiBase();
+    const res = await fetch(api("/api/admin/settings"), {
+      method: "POST",
+      headers: adminHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(payload),
+    });
+    if (res.status === 403) {
+      saveAdminToken("");
+      setAdminModalUnlocked(false);
+      throw new Error("Phiên quản trị đã hết hạn. Vui lòng mở khoá lại.");
+    }
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.detail || "Không lưu được cấu hình Quản trị.");
+    populateAdminSettings(d);
     await loadHealth();
+    return d;
+  }
+
+  el.clearKeyBtn.addEventListener("click", async () => {
+    try {
+      await postAdminSettings({ gemini_api_key: "" });
+      showAdminMsg(el.adminSaveMsg, "Đã xoá key tuỳ chỉnh (quay về biến môi trường máy chủ).", true);
+    } catch (err) {
+      showAdminMsg(el.adminSaveMsg, err.message, false);
+    }
   });
 
   el.clearCookiesBtn.addEventListener("click", async () => {
     el.cfgCookiesText.value = "";
-    vault.cookies_text = "";
-    saveVault();
     try {
-      await fetch(api("/api/settings"), {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cookies_text: "" }),
-      });
-    } catch { /* ignore */ }
-    await loadHealth();
+      await postAdminSettings({ cookies_text: "" });
+      showAdminMsg(el.adminSaveMsg, "Đã xoá cookies.", true);
+    } catch (err) {
+      showAdminMsg(el.adminSaveMsg, err.message, false);
+    }
   });
 
   el.cfgForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    showAdminMsg(el.adminSaveMsg, "");
     el.saveCfg.disabled = true;
     try {
+      const payload = { gemini_model: el.cfgModel.value };
       const newKey = el.cfgKey.value.trim();
       const newCookies = el.cfgCookiesText.value.trim();
-      const newBase = el.cfgApiBase.value.trim().replace(/\/+$/, "");
+      const gId = el.cfgGoogleId ? el.cfgGoogleId.value.trim() : "";
+      const gSec = el.cfgGoogleSecret ? el.cfgGoogleSecret.value.trim() : "";
+      const fId = el.cfgFbId ? el.cfgFbId.value.trim() : "";
+      const fSec = el.cfgFbSecret ? el.cfgFbSecret.value.trim() : "";
+      const newPw = el.cfgNewAdminPw ? el.cfgNewAdminPw.value.trim() : "";
 
-      vault.gemini_model = el.cfgModel.value;
-      if (newKey) vault.gemini_api_key = newKey;
-      if (newCookies) vault.cookies_text = newCookies;
-      vault.api_base = newBase;
-      saveVault();
-      syncedVaultToServer = false;
-
-      await resolveApiBase();
-      const payload = { gemini_model: vault.gemini_model };
       if (newKey) payload.gemini_api_key = newKey;
       if (newCookies) payload.cookies_text = newCookies;
-      try {
-        await fetch(api("/api/settings"), {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-      } catch { /* Đã lưu chắc chắn trong localStorage vault */ }
-      await loadHealth();
-      el.modal.close();
+      if (el.cfgGoogleId) payload.google_client_id = gId;
+      if (gSec) payload.google_client_secret = gSec;
+      if (el.cfgFbId) payload.facebook_app_id = fId;
+      if (fSec) payload.facebook_app_secret = fSec;
+      if (newPw) payload.new_admin_password = newPw;
+
+      await postAdminSettings(payload);
+      el.cfgKey.value = "";
+      el.cfgCookiesText.value = "";
+      if (el.cfgGoogleSecret) el.cfgGoogleSecret.value = "";
+      if (el.cfgFbSecret) el.cfgFbSecret.value = "";
+      if (el.cfgNewAdminPw) el.cfgNewAdminPw.value = "";
+      showAdminMsg(el.adminSaveMsg, "Đã lưu cấu hình Quản trị an toàn lên máy chủ!", true);
+    } catch (err) {
+      showAdminMsg(el.adminSaveMsg, err.message || "Không thể lưu cấu hình.", false);
     } finally {
       el.saveCfg.disabled = false;
     }
@@ -1842,12 +2083,11 @@
         male_voice: settings.male_voice,
         ai_voice: settings.ai_voice,
         dub_style: settings.dub_style,
+        dub_speed: Number(settings.dub_speed || 1.0),
         audio_mode: settings.audio_mode,
         chunk_seconds: Number(settings.chunk_seconds),
         engine: "auto",
       };
-      if (vault.gemini_api_key) body.gemini_api_key = vault.gemini_api_key;
-      if (vault.gemini_model) body.gemini_model = vault.gemini_model;
 
       const postJob = () => fetch(api("/api/jobs"), {
         method: "POST",
@@ -1867,7 +2107,7 @@
           lastErr = err;
           if (attempt >= 2) throw err;
           if (location.hostname.endsWith(".hf.space")) {
-            await resolveApiBase(true);
+            await resolveApiBase();
           }
           await new Promise((r) => setTimeout(r, attempt === 0 ? 1500 : 2800));
         }
@@ -1888,10 +2128,10 @@
         ? "Máy chủ xử lý video AI đang khởi động lại, vui lòng đợi 5–10 giây rồi bấm Dịch ngay lại."
         : (err.message || "Không tạo được phiên dịch");
       if (!el.watch.hidden) {
-        setStatus({ title: "Chưa kết nối được máy chủ AI", detail: msg, error: true, retry: true, showCfg: true, showHome: true });
+        setStatus({ title: "Chưa kết nối được máy chủ AI", detail: msg, error: true, retry: true, showCfg: false, showHome: true });
       } else {
-        showNotice(`<span>${escapeHtml(msg)}</span><button type="button" class="link-btn" id="err-notice-cfg">Mở cấu hình</button>`);
-        $("#err-notice-cfg")?.addEventListener("click", openConfigModal);
+        showNotice(`<span>${escapeHtml(msg)}</span><button type="button" class="link-btn" id="err-notice-retry">Thử lại</button>`);
+        $("#err-notice-retry")?.addEventListener("click", () => { el.notice.hidden = true; loadHealth(); });
         shake();
       }
       scheduleHealthRetry();
@@ -2636,7 +2876,7 @@
     el.playBtn.hidden = !play;
     el.resumeJobBtn.hidden = !resume;
     el.retryBtn.hidden = !retry;
-    el.errCookiesBtn.hidden = !showCfg;
+    el.errCookiesBtn.hidden = true;
     el.statusHomeBtn.hidden = !showHome;
     if (thumb) {
       el.status.classList.add("thumb");
@@ -3057,6 +3297,10 @@
   renderSettings();
 
   window.addEventListener("hashchange", () => {
+    if (location.hash === "#login") {
+      handleOAuthReturn();
+      return;
+    }
     const m = location.hash.match(/job=([a-f0-9]{10})/);
     if (m && (!job || job.id !== m[1])) restoreSessionOnBoot();
   });
@@ -3077,6 +3321,7 @@
   window.addEventListener("online", refreshConnectionOnResume);
 
   resolveApiBase().then(async () => {
+    await handleOAuthReturn();
     loadHealth();
     await restoreSessionOnBoot();
   });

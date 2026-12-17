@@ -15,5 +15,9 @@ services:
         value: "0"
       - key: WHISPER_MODEL
         value: tiny
+      - key: ADMIN_USERNAME
+        value: dquan169
+      - key: PUBLIC_SITE_URL
+        value: https://dquan169-dichphim.static.hf.space
       - key: AUTH_SECRET
         generateValue: true

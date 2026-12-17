@@ -3,16 +3,16 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
-  <title>Dịch Phim Live · Giáng Sinh &amp; Tết 2027 – Phụ đề &amp; Thuyết minh AI trực tiếp</title>
-  <meta name="description" content="Dán link video từ YouTube, Facebook, Bilibili, TikTok, Douyin… xem ngay với phụ đề song ngữ, tách nhạc nền AI, chọn giọng Nam, Nữ hoặc Tiếng AI trực tiếp.">
+  <title>Dịch Phim Live · dquan169-dichphim – Phụ đề &amp; Thuyết minh AI trực tiếp</title>
+  <meta name="description" content="Cổng xem &amp; dịch phim trực tiếp dquan169-dichphim: phụ đề song ngữ, tách nhạc nền AI, 25 giọng thuyết minh Nam, Nữ &amp; CapCut AI kèm tuỳ chỉnh tốc độ giọng đọc.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;0,800;1,600&display=swap" rel="stylesheet">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <link rel="icon" type="image/png" href="./favicon.png?v=2027o">
-  <link rel="stylesheet" href="./styles.css?v=2027o">
+  <link rel="icon" type="image/png" href="./favicon.png?v=2027p">
+  <link rel="stylesheet" href="./styles.css?v=2027p">
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" defer></script>
-  <script src="./app.js?v=2027o" defer></script>
+  <script src="./app.js?v=2027p" defer></script>
 </head>
 <body>
   <!-- Lớp hiệu ứng tuyết pha lê / hoa mai hoa đào & pháo hoa lung linh (tắt hoàn toàn khi toàn màn hình) -->
@@ -213,9 +213,9 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M4.9 6.5l14.2 11M19.1 6.5L4.9 17.5M12 5l2-2m-2 2-2-2m2 16 2 2m-2-2-2 2" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg>
         <span id="fx-toggle-label">Hiệu ứng</span>
       </button>
-      <button class="btn btn-ghost" id="open-config-btn" type="button">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5A3.5 3.5 0 1 0 12 8.5a3.5 3.5 0 0 0 0 7Zm7.4-2.5a7.6 7.6 0 0 0 .06-1 7.6 7.6 0 0 0-.06-1l2.05-1.6a.5.5 0 0 0 .12-.63l-1.94-3.36a.5.5 0 0 0-.6-.22l-2.42.97a7.3 7.3 0 0 0-1.73-1l-.37-2.57A.49.49 0 0 0 14.02 2h-3.88a.49.49 0 0 0-.48.41l-.37 2.57a7.3 7.3 0 0 0-1.73 1l-2.42-.97a.5.5 0 0 0-.6.22L2.6 8.59a.49.49 0 0 0 .12.63L4.77 10.8a7.6 7.6 0 0 0-.06 1c0 .34.02.67.06 1L2.72 14.4a.5.5 0 0 0-.12.63l1.94 3.36c.13.22.39.3.6.22l2.42-.97c.53.41 1.11.75 1.73 1l.37 2.57c.04.24.24.41.48.41h3.88c.24 0 .44-.17.48-.41l.37-2.57c.62-.25 1.2-.59 1.73-1l2.42.97c.22.09.47 0 .6-.22l1.94-3.36a.5.5 0 0 0-.12-.63L19.4 13Z" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/></svg>
-        <span class="hide-xs">Cấu hình &amp; API</span>
+      <button class="btn btn-ghost topbar-login-btn" id="open-login-btn" type="button" title="Đăng nhập hoặc tạo tài khoản Google, Facebook">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4.2 4.2 0 1 0-4.2-4.2A4.2 4.2 0 0 0 12 12Zm0 2.2c-4 0-7.5 2-7.5 4.8V20h15v-1c0-2.8-3.5-4.8-7.5-4.8Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="hide-xs" id="topbar-login-label">Đăng nhập</span>
       </button>
       <button class="btn btn-ghost" id="new-btn" type="button" hidden>Dịch video khác</button>
       <!-- Menu 3 gạch bên phải: Tài khoản, Lịch sử xem & Thông tin tác giả -->
@@ -399,6 +399,22 @@
           </div>
         </div>
 
+        <div class="field" id="field-dub-speed">
+          <div class="field-row">
+            <label class="field-label" for="dub-speed">Tốc độ giọng đọc</label>
+            <output class="speed-badge" id="dub-speed-val" for="dub-speed">1.00x · Chuẩn</output>
+          </div>
+          <div class="speed-row">
+            <input type="range" id="dub-speed" min="0.75" max="1.50" step="0.05" value="1.00">
+            <div class="speed-chips" role="group" aria-label="Chọn nhanh tốc độ giọng đọc">
+              <button type="button" class="speed-chip" data-speed-val="0.85">0.85x</button>
+              <button type="button" class="speed-chip" data-speed-val="1.00">1.0x</button>
+              <button type="button" class="speed-chip" data-speed-val="1.15">1.15x</button>
+              <button type="button" class="speed-chip" data-speed-val="1.30">1.3x</button>
+            </div>
+          </div>
+        </div>
+
         <div class="field" id="field-audio">
           <span class="field-label" id="lbl-audio">Xử lý âm thanh gốc</span>
           <div class="seg" role="radiogroup" aria-labelledby="lbl-audio" data-name="audio_mode">
@@ -498,6 +514,11 @@
               <input type="range" id="fs-orig-vol" min="0" max="100" step="5" value="35">
               <output id="fs-orig-val" for="fs-orig-vol">35%</output>
             </div>
+            <div class="fs-vol-row">
+              <label for="fs-dub-speed">Tốc độ đọc</label>
+              <input type="range" id="fs-dub-speed" min="0.75" max="1.50" step="0.05" value="1.00">
+              <output id="fs-dub-speed-val" for="fs-dub-speed">1.00x</output>
+            </div>
           </div>
         </div>
 
@@ -539,7 +560,7 @@
         <!-- Chọn người thuyết minh & Tiếng AI trực tiếp ngay khi đang xem -->
         <div class="watch-voice-bar" id="watch-voice-bar" aria-label="Đổi giọng thuyết minh trực tiếp">
           <div class="wvb-top">
-            <span class="field-label">Đổi giọng thuyết minh trực tiếp</span>
+            <span class="field-label">Đổi giọng &amp; tốc độ thuyết minh trực tiếp</span>
             <span class="live-voice-pill" id="live-voice-status">Sẵn sàng</span>
           </div>
           <div class="seg seg-5" role="radiogroup" aria-label="Chọn chế độ giọng khi đang xem" data-watch-seg="voice">
@@ -605,6 +626,17 @@
                   <option value="lively">Sôi động / Anime</option>
                 </select>
               </div>
+            </div>
+          </div>
+          <div class="wvb-speed-bar" id="wslot-speed">
+            <label class="field-label" for="watch-dub-speed">Tốc độ giọng đọc</label>
+            <input type="range" id="watch-dub-speed" min="0.75" max="1.50" step="0.05" value="1.00">
+            <output class="speed-badge" id="watch-dub-speed-val" for="watch-dub-speed">1.00x · Chuẩn</output>
+            <div class="speed-chips speed-chips-sm" role="group" aria-label="Chọn nhanh tốc độ khi đang xem">
+              <button type="button" class="speed-chip" data-watch-speed="0.85">0.85x</button>
+              <button type="button" class="speed-chip" data-watch-speed="1.00">1.0x</button>
+              <button type="button" class="speed-chip" data-watch-speed="1.20">1.2x</button>
+              <button type="button" class="speed-chip" data-watch-speed="1.35">1.35x</button>
             </div>
           </div>
         </div>
@@ -681,21 +713,25 @@
           <h4>Video đã dịch &amp; đang xem</h4>
           <button type="button" class="link-btn-sm danger" id="clear-history-btn" hidden>Xoá tất cả</button>
         </div>
-        <p class="dpanel-note">Mọi video bạn dịch đều tự lưu mốc thời gian. Tải lại trang hay đổi thiết lập sẽ không bị mất video.</p>
+        <p class="history-scope-pill" id="history-scope-note">Lịch sử riêng theo IP thiết bị hiện tại</p>
+        <p class="dpanel-note">Mỗi địa chỉ IP (chế độ Khách) và mỗi tài khoản (Google, Facebook hoặc tài khoản thường) có một kho lịch sử hoàn toàn tách biệt.</p>
         <ul class="history-list" id="history-list">
           <li class="history-empty">Chưa có lịch sử xem. Hãy dán một link phim để bắt đầu dịch!</li>
         </ul>
       </section>
 
-      <!-- Panel 2: Tài khoản hoặc dùng dạng Khách -->
+      <!-- Panel 2: Cổng đăng nhập dquan169-dichphim (Google · Facebook · Tài khoản · Khách) -->
       <section class="dpanel" id="dpanel-account" role="tabpanel" aria-labelledby="dtab-account" hidden>
         <div id="account-logged-in" hidden>
           <div class="profile-card">
             <div class="profile-badge" id="profile-avatar-lg">Q</div>
             <div class="profile-info">
-              <strong id="profile-display-name">Người dùng</strong>
+              <div class="profile-name-row">
+                <strong id="profile-display-name">Người dùng</strong>
+                <span class="provider-pill" id="profile-provider-pill" hidden>Google</span>
+              </div>
               <span id="profile-username">@username</span>
-              <small>Lịch sử xem đang tự động đồng bộ vào tài khoản này.</small>
+              <small>Lịch sử xem đang được tách riêng &amp; đồng bộ theo tài khoản này.</small>
             </div>
           </div>
           <button type="button" class="btn btn-ghost btn-block" id="logout-btn">Đăng xuất (chuyển sang chế độ Khách)</button>
@@ -703,9 +739,30 @@
 
         <div id="account-guest-box">
           <div class="guest-banner">
-            <strong>Đang dùng ở chế độ Khách</strong>
-            <p>Bạn có thể sử dụng toàn bộ tính năng mà không cần tạo tài khoản. Hoặc tạo tài khoản miễn phí bên dưới để đồng bộ lịch sử xem giữa nhiều thiết bị.</p>
+            <strong>Cổng đăng nhập · dquan169-dichphim</strong>
+            <p>Đăng nhập bằng <b>Google</b>, <b>Facebook</b> hoặc tạo tài khoản riêng để lưu lịch sử xem cá nhân giữa nhiều thiết bị — hoặc xem ngay không cần tài khoản (lưu riêng theo IP).</p>
           </div>
+
+          <div class="oauth-stack" aria-label="Đăng nhập nhanh bằng Google hoặc Facebook">
+            <button type="button" class="oauth-btn oauth-google" id="oauth-google-btn">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#EA4335" d="M12 10.2v3.9h5.5c-.24 1.25-.96 2.31-2.04 3.02l3.3 2.56c1.92-1.77 3.04-4.38 3.04-7.48 0-.72-.06-1.41-.18-2.08H12Z"/>
+                <path fill="#34A853" d="M12 22c2.7 0 4.97-.9 6.62-2.42l-3.3-2.56c-.91.61-2.08.98-3.32.98-2.55 0-4.72-1.72-5.5-4.04l-3.41 2.63C4.73 19.83 8.1 22 12 22Z"/>
+                <path fill="#FBBC05" d="M6.5 13.96A5.99 5.99 0 0 1 6.18 12c0-.68.12-1.34.32-1.96L3.09 7.41A9.96 9.96 0 0 0 2 12c0 1.61.39 3.13 1.09 4.59l3.41-2.63Z"/>
+                <path fill="#4285F4" d="M12 6c1.47 0 2.79.51 3.83 1.5l2.87-2.87C16.96 3.01 14.7 2 12 2 8.1 2 4.73 4.17 3.09 7.41l3.41 2.63C7.28 7.72 9.45 6 12 6Z"/>
+              </svg>
+              <span>Tiếp tục với Google</span>
+            </button>
+            <button type="button" class="oauth-btn oauth-facebook" id="oauth-facebook-btn">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="currentColor" d="M22 12.06C22 6.5 17.52 2 12 2S2 6.5 2 12.06c0 5.02 3.66 9.18 8.44 9.94v-7.03H7.9v-2.91h2.54V9.84c0-2.52 1.49-3.91 3.78-3.91 1.09 0 2.24.2 2.24.2v2.47h-1.26c-1.24 0-1.63.77-1.63 1.57v1.89h2.77l-.44 2.91h-2.33V22c4.78-.76 8.43-4.92 8.43-9.94Z"/>
+              </svg>
+              <span>Tiếp tục với Facebook</span>
+            </button>
+          </div>
+          <p class="oauth-hint" id="oauth-hint" hidden></p>
+
+          <div class="auth-divider"><span>hoặc tạo / đăng nhập tài khoản</span></div>
 
           <div class="seg auth-mode-seg" role="tablist" aria-label="Chọn đăng nhập hoặc tạo tài khoản">
             <button type="button" role="tab" id="auth-mode-register" data-auth-mode="register" aria-selected="true">Tạo tài khoản</button>
@@ -732,13 +789,13 @@
         </div>
       </section>
 
-      <!-- Panel 3: Thông tin tác giả trang web -->
+      <!-- Panel 3: Thông tin tác giả trang web & Khoá quản trị chủ sở hữu -->
       <section class="dpanel" id="dpanel-author" role="tabpanel" aria-labelledby="dtab-author" hidden>
         <div class="author-card">
           <div class="author-crest"><img src="./logo.png?v=2027j" alt="Logo Nguyễn Đình Quân"></div>
-          <span class="author-kicker">Tác giả trang web</span>
+          <span class="author-kicker">Chủ sở hữu &amp; Tác giả</span>
           <h3 class="author-name">Nguyễn Đình Quân</h3>
-          <p class="author-bio">Người xây dựng &amp; phát triển <b>Dịch Phim Live</b> — nền tảng dịch phụ đề song ngữ, tách nhạc nền và thuyết minh AI thời gian thực phiên bản Giáng Sinh &amp; Xuân Đinh Mùi 2027.</p>
+          <p class="author-bio">Người xây dựng &amp; quản trị <b>dquan169-dichphim (Dịch Phim Live)</b> — nền tảng dịch phụ đề song ngữ, tách nhạc nền và 25 giọng thuyết minh AI thời gian thực.</p>
           <a class="author-fb-link" id="author-fb-link" href="https://facebook.com/dquan169" target="_blank" rel="noopener noreferrer">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 9h3V6h-3c-2.2 0-4 1.8-4 4v2H8v3h2v6h3v-6h3l1-3h-4v-2c0-.6.4-1 1-1Z" fill="currentColor"/></svg>
             <span>Facebook: <b>Facebook.com/dquan169</b></span>
@@ -751,82 +808,137 @@
             <button type="button" class="theme-chip" data-theme-val="noel2027">❄ Giáng Sinh 2027</button>
             <button type="button" class="theme-chip" data-theme-val="tet2027">✦ Tết 2027</button>
           </div>
-          <button type="button" class="btn btn-ghost btn-block" id="drawer-open-config-btn">Mở Cấu hình Gemini AI &amp; Máy chủ 24/7</button>
+          <button type="button" class="btn btn-ghost btn-block admin-entry-btn" id="drawer-open-config-btn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3m-9 0h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>Quản trị chủ web (Chỉ chủ sở hữu)</span>
+          </button>
         </div>
       </section>
     </div>
   </aside>
 
-  <!-- ============ HỘP THOẠI CẤU HÌNH API KEY, MÁY CHỦ 24/7 & COOKIES ============ -->
+  <!-- ============ HỘP THOẠI QUẢN TRỊ CHỦ SỞ HỮU (KHOÁ TUYỆT ĐỐI VỚI KHÁCH) ============ -->
   <dialog class="modal" id="config-modal" aria-labelledby="modal-title">
-    <form class="modal-card" id="config-form">
+    <div class="modal-card">
       <div class="modal-head">
         <div>
-          <h2 id="modal-title">Cấu hình Gemini AI, Máy chủ &amp; Cookies</h2>
-          <p>Khoá API được lưu vĩnh viễn trên thiết bị của bạn và tự động đồng bộ lại máy chủ mỗi khi kết nối.</p>
+          <h2 id="modal-title">Quản trị chủ sở hữu · dquan169</h2>
+          <p id="modal-subtitle">Chỉ chủ sở hữu trang web mới có quyền cập nhật API Key, OAuth và cấu hình hệ thống.</p>
         </div>
         <button type="button" class="icon-btn" id="close-config-btn" aria-label="Đóng">✕</button>
       </div>
 
-      <div class="modal-body">
+      <!-- Trạng thái 1: Khoá bảo mật (mặc định với mọi khách truy cập) -->
+      <form class="modal-body" id="admin-gate-form">
+        <div class="admin-lock-box">
+          <div class="admin-lock-icon" aria-hidden="true">🔒</div>
+          <strong>Khu vực bảo mật của Nguyễn Đình Quân</strong>
+          <p>Khách và người dùng thông thường không thể xem hoặc chỉnh sửa API, cookies hay mã nguồn trang web này.</p>
+        </div>
         <div class="field">
-          <div class="field-row">
-            <label class="field-label" for="cfg-gemini-key">Gemini API Key (Tự lưu vĩnh viễn)</label>
-            <span class="status-tag" id="cfg-key-badge">Chưa cấu hình</span>
+          <label class="field-label" for="admin-password-input">Mật khẩu Quản trị chủ web</label>
+          <input class="text-input" type="password" id="admin-password-input" autocomplete="current-password" required
+                 placeholder="Nhập mật khẩu quản trị (hoặc GEMINI_API_KEY lần đầu)">
+          <small class="help-text">Mật khẩu được kiểm tra trực tiếp trên máy chủ (mã hoá PBKDF2 / chống dò mật khẩu).</small>
+        </div>
+        <p class="auth-msg" id="admin-login-msg" hidden></p>
+        <div class="modal-foot modal-foot-flush">
+          <button type="button" class="btn btn-ghost" id="cancel-admin-gate-btn">Đóng</button>
+          <button type="submit" class="btn btn-primary" id="admin-unlock-btn">Mở khoá Quản trị</button>
+        </div>
+      </form>
+
+      <!-- Trạng thái 2: Bảng điều khiển Quản trị (CHỈ mở sau khi xác thực X-Admin-Token) -->
+      <form id="config-form" hidden>
+        <div class="modal-body">
+          <div class="admin-verified-bar">
+            <span>✓ Đã xác thực Chủ sở hữu <b>@dquan169</b></span>
+            <button type="button" class="link-btn-sm danger" id="admin-logout-btn">Khoá lại</button>
           </div>
-          <input class="text-input" type="password" id="cfg-gemini-key" autocomplete="off"
-                 placeholder="Nhập GEMINI_API_KEY mới (để trống nếu giữ nguyên khoá đã lưu)">
-          <small class="help-text">Chỉ cần nhập 1 lần duy nhất — khoá sẽ được lưu cố định trên trình duyệt lẫn máy chủ và tự động gửi kèm khi dịch phim.</small>
+
+          <div class="field">
+            <div class="field-row">
+              <label class="field-label" for="cfg-gemini-key">Gemini API Key (Bảo mật trên máy chủ)</label>
+              <span class="status-tag" id="cfg-key-badge">Đang kiểm tra…</span>
+            </div>
+            <input class="text-input" type="password" id="cfg-gemini-key" autocomplete="off"
+                   placeholder="Nhập GEMINI_API_KEY mới (để trống nếu giữ nguyên)">
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="cfg-gemini-model">Mô hình Gemini ưu tiên</label>
+            <div class="select">
+              <select id="cfg-gemini-model">
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Nhanh, tiết kiệm hạn mức, khuyên dùng)</option>
+                <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Dự phòng siêu nhanh)</option>
+                <option value="gemini-3.5-flash">gemini-3.5-flash (Dịch phim nhiều nhân vật chuyên sâu)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="admin-section-title">Kích hoạt Đăng nhập Google &amp; Facebook</div>
+
+          <div class="field">
+            <div class="field-row">
+              <label class="field-label" for="cfg-google-id">Google OAuth Client ID</label>
+              <span class="status-tag" id="cfg-google-badge">Chưa kích hoạt</span>
+            </div>
+            <input class="text-input" type="text" id="cfg-google-id" autocomplete="off" placeholder="xxxxx.apps.googleusercontent.com">
+            <input class="text-input" type="password" id="cfg-google-secret" autocomplete="off" placeholder="Google Client Secret (để trống nếu giữ nguyên)">
+            <small class="help-text">Authorized Redirect URI dán vào Google Cloud: <code id="cfg-google-redirect">https://dichphim-live.onrender.com/api/auth/oauth/google/callback</code></small>
+          </div>
+
+          <div class="field">
+            <div class="field-row">
+              <label class="field-label" for="cfg-fb-id">Facebook App ID</label>
+              <span class="status-tag" id="cfg-fb-badge">Chưa kích hoạt</span>
+            </div>
+            <input class="text-input" type="text" id="cfg-fb-id" autocomplete="off" placeholder="Facebook App ID">
+            <input class="text-input" type="password" id="cfg-fb-secret" autocomplete="off" placeholder="Facebook App Secret (để trống nếu giữ nguyên)">
+            <small class="help-text">Valid OAuth Redirect URI dán vào Meta Developers: <code id="cfg-fb-redirect">https://dichphim-live.onrender.com/api/auth/oauth/facebook/callback</code></small>
+          </div>
+
+          <div class="admin-section-title">Bảo mật &amp; Cookies nâng cao</div>
+
+          <div class="field">
+            <div class="field-row">
+              <label class="field-label" for="cfg-new-admin-pw">Đổi mật khẩu Quản trị chủ web</label>
+              <span class="status-tag" id="cfg-admin-pw-badge">Đang bảo vệ</span>
+            </div>
+            <input class="text-input" type="password" id="cfg-new-admin-pw" autocomplete="new-password" minlength="6"
+                   placeholder="Đặt mật khẩu riêng (tối thiểu 6 ký tự — để trống nếu giữ nguyên)">
+          </div>
+
+          <div class="field">
+            <div class="field-row">
+              <label class="field-label" for="cfg-cookies-text">Cookies trình duyệt (Netscape cookies.txt)</label>
+              <span class="status-tag" id="cfg-cookies-badge">Chưa có</span>
+            </div>
+            <div class="cookie-tools">
+              <label class="btn btn-ghost btn-sm" for="cfg-cookies-file">Chọn file cookies.txt</label>
+              <input type="file" id="cfg-cookies-file" accept=".txt" hidden>
+              <button type="button" class="btn btn-ghost btn-sm" id="clear-cookies-btn">Xoá cookies</button>
+            </div>
+            <textarea class="text-area" id="cfg-cookies-text" rows="3" spellcheck="false"
+                      placeholder="# Netscape HTTP Cookie File (tuỳ chọn cho video riêng tư)…"></textarea>
+          </div>
+
+          <p class="auth-msg" id="admin-save-msg" hidden></p>
         </div>
 
-        <div class="field">
-          <label class="field-label" for="cfg-gemini-model">Mô hình Gemini ưu tiên</label>
-          <div class="select">
-            <select id="cfg-gemini-model">
-              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Nhanh, tiết kiệm hạn mức, khuyên dùng)</option>
-              <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Dự phòng siêu nhanh)</option>
-              <option value="gemini-3.5-flash">gemini-3.5-flash (Dịch phim nhiều nhân vật chuyên sâu)</option>
-            </select>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" id="clear-key-btn">Xoá key tuỳ chỉnh</button>
+          <div class="modal-foot-right">
+            <button type="button" class="btn btn-ghost" id="cancel-config-btn">Đóng</button>
+            <button type="submit" class="btn btn-primary" id="save-config-btn">Lưu cấu hình Quản trị</button>
           </div>
         </div>
-
-        <div class="field">
-          <div class="field-row">
-            <label class="field-label" for="cfg-api-base">Địa chỉ máy chủ xử lý 24/7 (Render / Koyeb / VPS)</label>
-            <span class="status-tag" id="cfg-server-badge">Tự động</span>
-          </div>
-          <input class="text-input" type="url" id="cfg-api-base" autocomplete="off"
-                 placeholder="Để trống để tự động kết nối · Hoặc dán link Render / Koyeb / VPS riêng">
-          <small class="help-text">Khi triển khai backend miễn phí lên Render hoặc Koyeb từ GitHub, dán đường dẫn HTTPS của bạn vào đây để chạy 24/7 mãi mãi.</small>
-        </div>
-
-        <div class="field">
-          <div class="field-row">
-            <label class="field-label" for="cfg-cookies-text">Cookies trình duyệt (Netscape cookies.txt)</label>
-            <span class="status-tag" id="cfg-cookies-badge">Chưa có</span>
-          </div>
-          <div class="cookie-tools">
-            <label class="btn btn-ghost btn-sm" for="cfg-cookies-file">Chọn file cookies.txt</label>
-            <input type="file" id="cfg-cookies-file" accept=".txt" hidden>
-            <button type="button" class="btn btn-ghost btn-sm" id="clear-cookies-btn">Xoá cookies</button>
-          </div>
-          <textarea class="text-area" id="cfg-cookies-text" rows="4" spellcheck="false"
-                    placeholder="# Netscape HTTP Cookie File&#10;# Tuỳ chọn nâng cao nếu cần xem video riêng tư yêu cầu đăng nhập…"></textarea>
-        </div>
-      </div>
-
-      <div class="modal-foot">
-        <button type="button" class="btn btn-ghost" id="clear-key-btn">Xoá khoá đã lưu</button>
-        <div class="modal-foot-right">
-          <button type="button" class="btn btn-ghost" id="cancel-config-btn">Đóng</button>
-          <button type="submit" class="btn btn-primary" id="save-config-btn">Lưu vĩnh viễn</button>
-        </div>
-      </div>
-    </form>
+      </form>
+    </div>
   </dialog>
 
   <footer class="foot">
-    <span id="foot-greeting">Chúc Mừng Năm Mới · Xuân Đinh Mùi 2027</span> · Dịch Phim Live AI bởi <b>Nguyễn Đình Quân</b> · <a class="foot-link" href="https://facebook.com/dquan169" target="_blank" rel="noopener noreferrer">Facebook.com/dquan169</a>
+    <span id="foot-greeting">Chúc Mừng Năm Mới · Xuân Đinh Mùi 2027</span> · Cổng <b>dquan169-dichphim</b> bởi <b>Nguyễn Đình Quân</b> · <a class="foot-link" href="https://facebook.com/dquan169" target="_blank" rel="noopener noreferrer">Facebook.com/dquan169</a>
   </footer>
 </body>
 </html>
