@@ -181,6 +181,11 @@ async def login_portal_redirect():
     return RedirectResponse(url="/#login", status_code=302)
 
 
+@app.get("/admin")
+async def admin_portal_redirect():
+    return RedirectResponse(url="/#admin", status_code=302)
+
+
 @app.head("/api/health")
 async def health_head():
     return Response(status_code=200)

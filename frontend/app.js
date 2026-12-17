@@ -989,6 +989,11 @@
       openDrawer("account");
       return true;
     }
+    if (rawHash === "admin") {
+      try { history.replaceState(null, "", location.pathname + location.search); } catch { /* ignore */ }
+      await openConfigModal();
+      return true;
+    }
     if (!rawHash.includes("oauth_token=") && !rawHash.includes("oauth_error=")) return false;
     const params = new URLSearchParams(rawHash);
     const tok = params.get("oauth_token");
@@ -3297,7 +3302,7 @@
   renderSettings();
 
   window.addEventListener("hashchange", () => {
-    if (location.hash === "#login") {
+    if (location.hash === "#login" || location.hash === "#admin") {
       handleOAuthReturn();
       return;
     }
