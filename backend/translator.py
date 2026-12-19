@@ -437,9 +437,9 @@ def _get_whisper():
     global _whisper_model
     if _whisper_model is None:
         from faster_whisper import WhisperModel
-        threads = max(1, os.cpu_count() or 2)
+        threads = min(2, max(1, os.cpu_count() or 2)) if os.getenv("RENDER") else max(1, min(4, os.cpu_count() or 2))
         _whisper_model = WhisperModel(config.WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=threads)
-        log.info("Đã nạp mô hình Whisper dự phòng (%s, int8)", config.WHISPER_MODEL)
+        log.info("Đã nạp mô hình Whisper dự phòng (%s, int8, %d luồng)", config.WHISPER_MODEL, threads)
     return _whisper_model
 
 

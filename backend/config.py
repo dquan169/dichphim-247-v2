@@ -30,9 +30,10 @@ GEMINI_THINKING_BUDGET = int(_tb) if _tb not in (None, "") else None
 # Whisper dự phòng khi chưa có GEMINI_API_KEY hoặc người dùng chọn chế độ miễn phí
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "base")
 
-# Xử lý (ưu tiên song song cao cho gọi Gemini AI & Edge TTS không tốn CPU, kèm giới hạn CPU riêng tránh nghẽn Render Free)
-CONCURRENCY = int(os.getenv("CONCURRENCY", "6"))        # số đoạn xử lý song song / job (I/O mạng Gemini + Edge TTS)
-CPU_CONCURRENCY = int(os.getenv("CPU_CONCURRENCY", str(max(2, min(4, os.cpu_count() or 2)))))
+# Xử lý (cân bằng tốc độ song song mạng Gemini/Edge TTS và giới hạn 512MB RAM / 0.1 vCPU trên Render Free tránh OOM khởi động lại)
+_IS_RENDER = bool(os.getenv("RENDER"))
+CONCURRENCY = int(os.getenv("CONCURRENCY", "4" if _IS_RENDER else "6"))
+CPU_CONCURRENCY = int(os.getenv("CPU_CONCURRENCY", "1" if _IS_RENDER else str(max(2, min(4, os.cpu_count() or 2)))))
 MAX_ACTIVE_JOBS = int(os.getenv("MAX_ACTIVE_JOBS", "4"))
 MAX_HEIGHT = int(os.getenv("MAX_HEIGHT", "720"))
 MAX_DURATION = int(os.getenv("MAX_DURATION", str(6 * 3600)))  # giây, hỗ trợ phim/video rất dài tới 6 tiếng

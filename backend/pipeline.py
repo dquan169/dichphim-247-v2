@@ -260,10 +260,10 @@ class Job:
             return
         pending = len(self.segments) - self._done_count()
         try:
-            if not self.proc_paused and pending >= 12 and not self.stopped:
+            if not self.proc_paused and pending >= 8 and not self.stopped:
                 os.kill(self.proc.pid, signal.SIGSTOP)
                 self.proc_paused = True
-            elif self.proc_paused and (pending <= 6 or self.stopped):
+            elif self.proc_paused and (pending <= 4 or self.stopped):
                 os.kill(self.proc.pid, signal.SIGCONT)
                 self.proc_paused = False
         except ProcessLookupError:
@@ -1190,6 +1190,13 @@ class Job:
                 self.warning = err_msg
                 self.log(f"Đoạn {i + 1}: lỗi ({err_msg[:140]}) → giữ âm thanh gốc")
                 shutil.copyfile(raw, out)
+            finally:
+                # Xoá đoạn thô raw/seg_*.ts ngay sau khi đã xuất sang out/ để tiết kiệm 50% RAM page-cache & ổ đĩa tạm trên Render
+                if raw.name.startswith("seg_") and out.exists():
+                    try:
+                        raw.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             seg["took"] = round(time.time() - t0, 2)
             self.processed_seconds += seg["duration"]
             self.ready.add(i)
@@ -1239,6 +1246,7 @@ class Job:
                     b"", dur, opts_snap.target_lang, list(self.context),
                     self.info.get("title"), engine=opts_snap.engine, pcm_stereo=audio,
                 )
+            mp3 = b""
 
             if res.get("engine"):
                 self.active_engine = res["engine"]

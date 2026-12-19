@@ -728,7 +728,17 @@ async def clear_history(
 
 # ---------- Phiên dịch video trực tiếp ----------
 def _normalize_match_url(u: str) -> str:
-    return (u or "").strip().rstrip("/")
+    from . import resolver
+    clean = resolver.normalize_url(u or "").strip().rstrip("/")
+    yt_id = resolver.extract_youtube_id(clean)
+    if yt_id:
+        return f"yt:{yt_id}"
+    return clean
+
+
+def _pick_eviction_victim(active: list[Job]) -> Job:
+    """Ưu tiên đóng phiên đang tạm dừng (paused) lâu không dùng trước, tránh cắt ngang phiên đang dịch."""
+    return min(active, key=lambda j: (0 if j.status == "paused" else 1, j.last_access, j.created))
 
 
 def _find_reusable_job(url: str, target_lang: str, start_at: float = 0.0) -> Job | None:
@@ -802,7 +812,7 @@ async def create_job(
 
     active = [j for j in JOBS.values() if j.active]
     if len(active) >= config.MAX_ACTIVE_JOBS:
-        await min(active, key=lambda j: j.created).stop()
+        await _pick_eviction_victim(active).stop()
 
     opts = JobOptions(
         target_lang=body.target_lang,
@@ -951,7 +961,7 @@ async def create_upload_job(
 
     active = [j for j in JOBS.values() if j.active]
     if len(active) >= config.MAX_ACTIVE_JOBS:
-        await min(active, key=lambda j: j.created).stop()
+        await _pick_eviction_victim(active).stop()
 
     opts = JobOptions(
         target_lang=target_lang,

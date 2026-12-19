@@ -157,18 +157,18 @@ def can_stream_copy_video(streams: list[dict]) -> bool:
 
 
 def steady_chunk_seconds(chunk: int, is_live: bool = False) -> int:
-    """Độ dài đoạn ổn định sau giai đoạn khởi phát nhanh (giảm ~40% số lần gọi AI trên video dài)."""
+    """Độ dài đoạn ổn định sau giai đoạn khởi phát nhanh (giảm ~33% số lần gọi AI trên video dài mà vẫn nhẹ RAM)."""
     c = int(min(30, max(6, chunk)))
     if is_live:
         return c
     if c <= 12:
-        return 18
+        return 15
     return c
 
 
 def build_adaptive_segment_times(chunk: int, max_duration: float | None = None) -> str:
     """Phân đoạn thích ứng cho VOD: đoạn 1 ngắn 8s để phát ngay tức thì, đoạn 2 dài 12s giữ đệm,
-    từ đoạn 3 trở đi dài 18s (hoặc theo tuỳ chọn người dùng) giúp giảm ~44% số lượt gọi AI & xử lý đoạn.
+    từ đoạn 3 trở đi dài 15s (hoặc theo tuỳ chọn người dùng) giúp giảm mạnh số lượt gọi AI mà vẫn an toàn RAM trên Render.
     """
     c = int(min(30, max(6, chunk)))
     first = min(8, c)
@@ -179,7 +179,7 @@ def build_adaptive_segment_times(chunk: int, max_duration: float | None = None) 
 
     pts: list[int] = [first]
     cur = first
-    if steady >= 16 and cur + 12 < cap:
+    if steady >= 15 and cur + 12 < cap:
         cur += 12
         pts.append(cur)
     while cur + steady < cap:
@@ -200,7 +200,7 @@ def build_segmenter_cmd(
 ) -> list[str]:
     """Một tiến trình ffmpeg đọc luồng nguồn (VOD, live, link media trực tiếp hoặc tệp tải lên) và cắt thành các đoạn .ts.
     Luôn ưu tiên -c:v copy khi luồng gốc là H.264 ở MỌI độ phân giải (giữ nguyên 100% chất lượng gốc, nhanh gấp 20–50 lần).
-    Hỗ trợ phân đoạn thích ứng khởi phát nhanh (8s → 12s → 18s) trên VOD và tua nhanh -ss trước -i (HTTP Range).
+    Hỗ trợ phân đoạn thích ứng khởi phát nhanh (8s → 12s → 15s) trên VOD và tua nhanh -ss trước -i (HTTP Range).
     """
     seek_sec = max(0.0, float(start_at or 0.0)) if not is_live else 0.0
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"]
@@ -260,7 +260,7 @@ def build_segmenter_cmd(
     elif copy_v:
         cmd += ["-c:v", "copy"]
     else:
-        enc_threads = "2" if (os.cpu_count() or 2) <= 2 else "3"
+        enc_threads = "1" if os.getenv("RENDER") else ("2" if (os.cpu_count() or 2) <= 2 else "3")
         cmd += [
             "-vf", f"scale=-2:'min({config.MAX_HEIGHT},ih)',format=yuv420p",
             "-c:v", "libx264", "-preset", config.X264_PRESET, "-tune", "zerolatency",
@@ -333,7 +333,7 @@ def build_pipe_segmenter_cmd(
     Mặc định thử -c:v copy trước (giữ nguyên 100% chất lượng hình gốc, nhanh gấp 20x) rồi mới dự phòng nén lại nếu cần.
     """
     seek_sec = max(0.0, float(start_at or 0.0)) if not is_live else 0.0
-    enc_threads = "2" if (os.cpu_count() or 2) <= 2 else "3"
+    enc_threads = "1" if os.getenv("RENDER") else ("2" if (os.cpu_count() or 2) <= 2 else "3")
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error",
         "-i", "pipe:0",
