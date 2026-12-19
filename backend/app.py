@@ -2,6 +2,8 @@
 import asyncio
 from collections import defaultdict
 from contextlib import asynccontextmanager
+import hashlib
+import hmac
 import logging
 import os
 from pathlib import Path
@@ -22,6 +24,8 @@ from . import auth_store, config, media, separation, translator, tts
 from .pipeline import Job, JobOptions
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("dichphim.app")
 JOBS: dict[str, Job] = {}
 _ADMIN_FAILS: dict[str, list[float]] = defaultdict(list)
@@ -455,9 +459,33 @@ async def oauth_google_callback(
         return _oauth_redirect_with_hash(return_to, {"oauth_error": "Không xác thực được với Google. Vui lòng thử lại."})
 
 
+_OAUTH_SECRET_JSON_RE = re.compile(
+    r'("(?:access_token|client_secret|appsecret_proof)"\s*:\s*")([^"]*)(")',
+    re.IGNORECASE,
+)
+_OAUTH_SECRET_QS_RE = re.compile(
+    r'((?:access_token|client_secret|appsecret_proof)=)([^&\s"\']+)',
+    re.IGNORECASE,
+)
+
+
+def _redact_oauth_log(text: str | None, *secrets: str) -> str:
+    """Ẩn sạch access_token, client_secret và appsecret_proof trước khi ghi Render Logs."""
+    out = str(text or "")
+    for sec in secrets:
+        s = str(sec or "").strip()
+        if s and len(s) >= 4:
+            out = out.replace(s, "[REDACTED]")
+    out = _OAUTH_SECRET_JSON_RE.sub(r"\1[REDACTED]\3", out)
+    out = _OAUTH_SECRET_QS_RE.sub(r"\1[REDACTED]", out)
+    return out[:800]
+
+
 @app.get("/api/auth/oauth/facebook/start")
 async def oauth_facebook_start(request: Request, return_to: str = ""):
     fid, fsec = config.get_facebook_oauth()
+    fid = (fid or "").strip()
+    fsec = (fsec or "").strip()
     safe_ret = return_to if auth_store.is_allowed_return_url(return_to) else config.PUBLIC_SITE_URL
     if not fid or not fsec:
         return _oauth_redirect_with_hash(safe_ret, {
@@ -472,7 +500,7 @@ async def oauth_facebook_start(request: Request, return_to: str = ""):
         "scope": "public_profile,email",
         "state": state,
     })
-    return RedirectResponse(url=f"https://www.facebook.com/v21.0/dialog/oauth?{qs}", status_code=302)
+    return RedirectResponse(url=f"https://www.facebook.com/v22.0/dialog/oauth?{qs}", status_code=302)
 
 
 @app.get("/api/auth/oauth/facebook/callback")
@@ -484,53 +512,157 @@ async def oauth_facebook_callback(
 ):
     return_to = auth_store.verify_oauth_state(state, "facebook") or config.PUBLIC_SITE_URL
     if error:
+        log.warning("Facebook OAuth user/dialog error: error=%s", error)
         return _oauth_redirect_with_hash(return_to, {"oauth_error": "Bạn đã huỷ đăng nhập Facebook."})
     if not code or not auth_store.verify_oauth_state(state, "facebook"):
+        log.warning("Facebook OAuth invalid/expired state or missing code")
         return _oauth_redirect_with_hash(return_to, {"oauth_error": "Phiên đăng nhập Facebook không hợp lệ hoặc đã hết hạn."})
 
     fid, fsec = config.get_facebook_oauth()
+    fid = (fid or "").strip()
+    fsec = (fsec or "").strip()
     if not fid or not fsec:
         return _oauth_redirect_with_hash(return_to, {"oauth_error": "Máy chủ chưa cấu hình Facebook OAuth."})
 
     redirect_uri = f"{_backend_base_url(request)}/api/auth/oauth/facebook/callback"
+    access_token = ""
+    appsecret_proof = ""
     try:
         async with httpx.AsyncClient(timeout=15.0) as hc:
-            tok_res = await hc.get(
-                "https://graph.facebook.com/v21.0/oauth/access_token",
-                params={
-                    "client_id": fid,
-                    "client_secret": fsec,
-                    "redirect_uri": redirect_uri,
-                    "code": code,
-                },
-            )
-            tok_data = tok_res.json()
-            access_token = tok_data.get("access_token")
-            if tok_res.status_code != 200 or not access_token:
-                raise RuntimeError("fb_token_failed")
+            # Bước 1: Đổi code -> access_token bằng POST form body (không lộ client_secret trên URL), tự thử lại 1 lần sau 1s nếu 5xx
+            tok_res: httpx.Response | None = None
+            for attempt in range(2):
+                try:
+                    tok_res = await hc.post(
+                        "https://graph.facebook.com/v22.0/oauth/access_token",
+                        data={
+                            "client_id": fid,
+                            "client_secret": fsec,
+                            "redirect_uri": redirect_uri,
+                            "code": code.strip(),
+                        },
+                    )
+                except Exception as exc:
+                    log.exception(
+                        "Facebook OAuth step 1 (token) exception attempt=%d/2 redirect_uri=%s err=%s",
+                        attempt + 1,
+                        redirect_uri,
+                        _redact_oauth_log(str(exc), fsec),
+                    )
+                    if attempt == 0:
+                        await asyncio.sleep(1.0)
+                        continue
+                    raise
 
-            u_res = await hc.get(
-                "https://graph.facebook.com/v21.0/me",
-                params={
-                    "fields": "id,name,email,picture.type(large)",
-                    "access_token": access_token,
-                },
+                if tok_res.status_code >= 500:
+                    log.warning(
+                        "Facebook OAuth step 1 (token) 5xx attempt=%d/2 status=%s body=%s",
+                        attempt + 1,
+                        tok_res.status_code,
+                        _redact_oauth_log(tok_res.text, fsec),
+                    )
+                    if attempt == 0:
+                        await asyncio.sleep(1.0)
+                        continue
+                break
+
+            assert tok_res is not None
+            try:
+                tok_data = tok_res.json()
+            except Exception as exc:
+                log.warning(
+                    "Facebook OAuth step 1 (token) non-JSON status=%s body=%s err=%s",
+                    tok_res.status_code,
+                    _redact_oauth_log(tok_res.text, fsec),
+                    exc,
+                )
+                raise RuntimeError(f"fb_token_invalid_json_{tok_res.status_code}") from exc
+
+            access_token = str(tok_data.get("access_token") or "").strip()
+            if tok_res.status_code != 200 or not access_token:
+                log.warning(
+                    "Facebook OAuth step 1 (token) failed status=%s body=%s",
+                    tok_res.status_code,
+                    _redact_oauth_log(tok_res.text, fsec, access_token),
+                )
+                raise RuntimeError(f"fb_token_failed_{tok_res.status_code}")
+
+            log.info(
+                "Facebook OAuth step 1 (token) ok status=%s body=%s",
+                tok_res.status_code,
+                _redact_oauth_log(tok_res.text, fsec, access_token),
             )
-            u_info = u_res.json()
-            if u_res.status_code != 200 or not u_info.get("id"):
-                raise RuntimeError("fb_profile_failed")
-            pic = ((u_info.get("picture") or {}).get("data") or {}).get("url") or ""
+
+            # Bước 2: Gọi /v22.0/me?fields=id,name,email,picture kèm appsecret_proof (HMAC-SHA256) & Bearer token
+            appsecret_proof = hmac.new(
+                fsec.encode("utf-8"),
+                access_token.encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+            try:
+                u_res = await hc.get(
+                    "https://graph.facebook.com/v22.0/me",
+                    params={
+                        "fields": "id,name,email,picture",
+                        "appsecret_proof": appsecret_proof,
+                    },
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+            except Exception as exc:
+                log.exception(
+                    "Facebook OAuth step 2 (/me) exception err=%s",
+                    _redact_oauth_log(str(exc), fsec, access_token, appsecret_proof),
+                )
+                raise
+
+            try:
+                u_info = u_res.json()
+            except Exception as exc:
+                log.warning(
+                    "Facebook OAuth step 2 (/me) non-JSON status=%s body=%s err=%s",
+                    u_res.status_code,
+                    _redact_oauth_log(u_res.text, fsec, access_token, appsecret_proof),
+                    exc,
+                )
+                raise RuntimeError(f"fb_profile_invalid_json_{u_res.status_code}") from exc
+
+            fb_id = str(u_info.get("id") or "").strip()
+            if u_res.status_code != 200 or not fb_id:
+                log.warning(
+                    "Facebook OAuth step 2 (/me) failed status=%s body=%s",
+                    u_res.status_code,
+                    _redact_oauth_log(u_res.text, fsec, access_token, appsecret_proof),
+                )
+                raise RuntimeError(f"fb_profile_failed_{u_res.status_code}")
+
+            log.info(
+                "Facebook OAuth step 2 (/me) ok status=%s body=%s",
+                u_res.status_code,
+                _redact_oauth_log(u_res.text, fsec, access_token, appsecret_proof),
+            )
+            pic_raw = u_info.get("picture")
+            if isinstance(pic_raw, dict):
+                pic = str(((pic_raw.get("data") or {}).get("url") or "")).strip()
+            elif isinstance(pic_raw, str):
+                pic = pic_raw.strip()
+            else:
+                pic = ""
+            fb_name = str(u_info.get("name") or "").strip() or f"Facebook {fb_id[-6:]}"
+            fb_email = str(u_info.get("email") or "").strip()
 
         res = auth_store.upsert_oauth_user(
             "facebook",
-            str(u_info["id"]),
-            display_name=str(u_info.get("name") or ""),
-            email=str(u_info.get("email") or ""),
-            avatar=str(pic),
+            fb_id,
+            display_name=fb_name,
+            email=fb_email,
+            avatar=pic,
         )
         return _oauth_redirect_with_hash(return_to, {"oauth_token": res["token"], "oauth_provider": "facebook"})
     except Exception as e:
-        log.warning("Facebook OAuth callback failed: %s", e)
+        log.exception(
+            "Facebook OAuth callback failed: %s",
+            _redact_oauth_log(str(e), fsec, access_token, appsecret_proof),
+        )
         return _oauth_redirect_with_hash(return_to, {"oauth_error": "Không xác thực được với Facebook. Vui lòng thử lại."})
 
 

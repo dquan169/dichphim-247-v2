@@ -331,7 +331,12 @@ def upsert_oauth_user(
             return {"token": _sign_token(found_uname, pub), "user": pub}
 
         prefix = "gg" if prov == "google" else "fb"
-        seed = (clean_email.split("@")[0] if clean_email else clean_name) or pid
+        if clean_email:
+            seed = clean_email.split("@")[0]
+        else:
+            # Không bắt buộc email: dùng định danh dự phòng ổn định theo ID nhà cung cấp (vd: fb_<facebook_id>)
+            pid_slug = re.sub(r"[^a-z0-9_.-]+", "", pid.lower())[:18].strip("._-")
+            seed = pid_slug or clean_name or pid
         slug = re.sub(r"[^a-z0-9_.-]+", "", seed.lower())[:18].strip("._-")
         if not slug or len(slug) < 2:
             slug = hashlib.sha1(f"{prov}:{pid}".encode("utf-8")).hexdigest()[:8]

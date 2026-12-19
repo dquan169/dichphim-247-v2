@@ -245,15 +245,15 @@ def get_cookies_path() -> str | None:
 
 def get_google_oauth() -> tuple[str, str]:
     rt = _load_runtime()
-    cid = (rt.get("google_client_id") or os.getenv("GOOGLE_CLIENT_ID") or "").strip()
-    csec = (rt.get("google_client_secret") or os.getenv("GOOGLE_CLIENT_SECRET") or "").strip()
+    cid = str(rt.get("google_client_id") or "").strip() or str(os.getenv("GOOGLE_CLIENT_ID") or "").strip()
+    csec = str(rt.get("google_client_secret") or "").strip() or str(os.getenv("GOOGLE_CLIENT_SECRET") or "").strip()
     return cid, csec
 
 
 def get_facebook_oauth() -> tuple[str, str]:
     rt = _load_runtime()
-    fid = (rt.get("facebook_app_id") or os.getenv("FACEBOOK_APP_ID") or "").strip()
-    fsec = (rt.get("facebook_app_secret") or os.getenv("FACEBOOK_APP_SECRET") or "").strip()
+    fid = str(rt.get("facebook_app_id") or "").strip() or str(os.getenv("FACEBOOK_APP_ID") or "").strip()
+    fsec = str(rt.get("facebook_app_secret") or "").strip() or str(os.getenv("FACEBOOK_APP_SECRET") or "").strip()
     return fid, fsec
 
 
