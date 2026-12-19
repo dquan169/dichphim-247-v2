@@ -32,13 +32,13 @@ WHISPER_MODEL = os.getenv("WHISPER_MODEL", "base")
 
 # Xử lý (ưu tiên song song cao cho gọi Gemini AI & Edge TTS không tốn CPU)
 CONCURRENCY = int(os.getenv("CONCURRENCY", "4"))        # số đoạn xử lý song song / job
-MAX_ACTIVE_JOBS = int(os.getenv("MAX_ACTIVE_JOBS", "2"))
+MAX_ACTIVE_JOBS = int(os.getenv("MAX_ACTIVE_JOBS", "4"))
 MAX_HEIGHT = int(os.getenv("MAX_HEIGHT", "720"))
-MAX_DURATION = int(os.getenv("MAX_DURATION", str(3 * 3600)))  # giây, cho video thường
+MAX_DURATION = int(os.getenv("MAX_DURATION", str(6 * 3600)))  # giây, hỗ trợ phim/video rất dài tới 6 tiếng
 X264_PRESET = os.getenv("X264_PRESET", "ultrafast")
 DEMUCS_MODEL = os.getenv("DEMUCS_MODEL", "htdemucs")
 DISABLE_DEMUCS = os.getenv("DISABLE_DEMUCS", "0") == "1"
-JOB_TTL_HOURS = float(os.getenv("JOB_TTL_HOURS", "24"))
+JOB_TTL_HOURS = float(os.getenv("JOB_TTL_HOURS", "48"))
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "500"))
 
 # Bảo mật chủ sở hữu & tên miền hợp lệ (ngăn web lạ nhúng hoặc ăn cắp API)

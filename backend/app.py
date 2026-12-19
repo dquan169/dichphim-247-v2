@@ -27,6 +27,25 @@ JOBS: dict[str, Job] = {}
 _ADMIN_FAILS: dict[str, list[float]] = defaultdict(list)
 
 
+async def _keepalive_loop():
+    """Giữ máy chủ Render không bị ngủ giữa chừng khi đang có video dài dịch nền (kể cả khi người dùng chuyển sang app khác)."""
+    ext_url = (os.getenv("RENDER_EXTERNAL_URL") or config.PUBLIC_BACKEND_URL or "").strip().rstrip("/")
+    if not ext_url:
+        return
+    ping_url = f"{ext_url}/api/ping"
+    while True:
+        await asyncio.sleep(240)
+        try:
+            running = any(j.status in ("resolving", "processing") for j in JOBS.values())
+            if running:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    await client.get(ping_url)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     cutoff = time.time() - config.JOB_TTL_HOURS * 3600
@@ -42,7 +61,13 @@ async def lifespan(_: FastAPI):
     loop.run_in_executor(None, separation.warmup)
     if os.getenv("WARMUP_WHISPER", "1") == "1" and translator.whisper_available():
         loop.run_in_executor(None, translator._get_whisper)
+    keepalive_task = asyncio.create_task(_keepalive_loop())
     yield
+    keepalive_task.cancel()
+    try:
+        await keepalive_task
+    except asyncio.CancelledError:
+        pass
     for j in list(JOBS.values()):
         if j.active:
             await j.stop()
@@ -197,6 +222,12 @@ async def admin_portal_redirect():
 @app.head("/api/health")
 async def health_head():
     return Response(status_code=200)
+
+
+@app.get("/api/ping")
+async def ping():
+    active = sum(1 for j in JOBS.values() if j.status in ("resolving", "processing"))
+    return {"ok": True, "active_jobs": active}
 
 
 @app.get("/api/health")

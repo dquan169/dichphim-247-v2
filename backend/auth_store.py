@@ -27,14 +27,18 @@ _RESERVED_USERNAMES = {
 }
 
 
-def _get_secret() -> bytes:
-    env_sec = os.getenv("AUTH_SECRET")
-    if env_sec:
-        return env_sec.encode("utf-8")
+def _read_disk_secret() -> bytes | None:
     if SECRET_FILE.exists():
         raw = SECRET_FILE.read_text(encoding="utf-8").strip()
         if raw:
             return raw.encode("utf-8")
+    return None
+
+
+def _get_or_create_disk_secret() -> bytes:
+    disk = _read_disk_secret()
+    if disk:
+        return disk
     gen = secrets.token_hex(32)
     SECRET_FILE.write_text(gen, encoding="utf-8")
     try:
@@ -42,6 +46,33 @@ def _get_secret() -> bytes:
     except OSError:
         pass
     return gen.encode("utf-8")
+
+
+def _get_secret() -> bytes:
+    """Khoá ký ổn định xuyên suốt các lần Render nghỉ/khởi động lại hoặc deploy mới.
+    Ưu tiên AUTH_SECRET -> dẫn xuất ổn định từ biến môi trường Render/Admin -> file cục bộ."""
+    env_sec = (os.getenv("AUTH_SECRET") or "").strip()
+    if env_sec:
+        return env_sec.encode("utf-8")
+    render_id = (os.getenv("RENDER_SERVICE_ID") or "").strip()
+    admin_env = (os.getenv("ADMIN_PASSWORD") or "").strip()
+    if render_id or admin_env:
+        seed = f"dpl-stable-v2:{render_id}:{admin_env}:{config.ADMIN_USERNAME}:{config.SITE_SLUG}"
+        return hashlib.sha256(seed.encode("utf-8")).hexdigest().encode("ascii")
+    return _get_or_create_disk_secret()
+
+
+def _get_admin_secret() -> bytes:
+    """Khoá ký riêng cho phiên Quản trị chủ sở hữu."""
+    env_sec = (os.getenv("AUTH_SECRET") or "").strip()
+    if env_sec:
+        return hashlib.sha256(f"admin:{env_sec}".encode("utf-8")).hexdigest().encode("ascii")
+    admin_env = (os.getenv("ADMIN_PASSWORD") or "").strip()
+    render_id = (os.getenv("RENDER_SERVICE_ID") or "").strip()
+    if admin_env or render_id:
+        seed = f"dpl-admin-v2:{render_id}:{admin_env}:{config.ADMIN_USERNAME}"
+        return hashlib.sha256(seed.encode("utf-8")).hexdigest().encode("ascii")
+    return _get_or_create_disk_secret()
 
 
 def _read_json(path: Path, default):
@@ -69,19 +100,30 @@ def _hash_password(password: str, salt_hex: str | None = None) -> tuple[str, str
     return salt.hex(), dk.hex()
 
 
-def _sign_payload(payload: dict) -> str:
+def _sign_payload(payload: dict, secret: bytes | None = None) -> str:
+    sec = secret or _get_secret()
     body = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8")).decode("ascii").rstrip("=")
-    sig = hmac.new(_get_secret(), body.encode("ascii"), hashlib.sha256).hexdigest()[:40]
+    sig = hmac.new(sec, body.encode("ascii"), hashlib.sha256).hexdigest()[:40]
     return f"{body}.{sig}"
 
 
-def _verify_payload(token: str | None) -> dict | None:
+def _verify_payload(token: str | None, secret: bytes | None = None) -> dict | None:
     if not token or "." not in token:
         return None
     try:
         body, sig = token.strip().split(".", 1)
-        expected = hmac.new(_get_secret(), body.encode("ascii"), hashlib.sha256).hexdigest()[:40]
-        if not hmac.compare_digest(sig, expected):
+        candidates = [secret] if secret is not None else [_get_secret()]
+        if secret is None:
+            disk = _read_disk_secret()
+            if disk and disk not in candidates:
+                candidates.append(disk)
+        matched = False
+        for sec in candidates:
+            expected = hmac.new(sec, body.encode("ascii"), hashlib.sha256).hexdigest()[:40]
+            if hmac.compare_digest(sig, expected):
+                matched = True
+                break
+        if not matched:
             return None
         pad = "=" * (-len(body) % 4)
         payload = json.loads(base64.urlsafe_b64decode(body + pad).decode("utf-8"))
@@ -95,8 +137,19 @@ def _verify_payload(token: str | None) -> dict | None:
         return None
 
 
-def _sign_token(username: str) -> str:
-    return _sign_payload({"u": username, "role": "user", "iat": int(time.time())})
+def _sign_token(username: str, pub: dict | None = None) -> str:
+    """Ký token đăng nhập vĩnh viễn kèm hồ sơ công khai để tự khôi phục khi máy chủ Render khởi động lại."""
+    payload: dict = {"u": username, "role": "user", "iat": int(time.time())}
+    if pub:
+        payload["dn"] = (pub.get("display_name") or username)[:48]
+        payload["p"] = pub.get("provider") or "local"
+        if pub.get("email"):
+            payload["em"] = str(pub["email"])[:120]
+        if pub.get("avatar"):
+            payload["av"] = str(pub["avatar"])[:500]
+        if pub.get("created_at"):
+            payload["ca"] = int(float(pub["created_at"]))
+    return _sign_payload(payload)
 
 
 def _public_user(uname: str, u: dict) -> dict:
@@ -114,14 +167,27 @@ def verify_token(token: str | None) -> dict | None:
     payload = _verify_payload(token)
     if not payload or payload.get("role") == "admin":
         return None
-    uname = payload.get("u")
+    uname = str(payload.get("u") or "").strip().lower()
     if not uname:
         return None
     with _LOCK:
         users = _read_json(USERS_FILE, {})
         u = users.get(uname)
-    if not u:
-        return None
+        if not u:
+            # Ổ đĩa tạm Render có thể vừa bị làm mới sau khi nghỉ/deploy -> khôi phục hồ sơ từ token đã ký hợp lệ.
+            u = {
+                "display_name": str(payload.get("dn") or uname)[:48],
+                "provider": str(payload.get("p") or "local"),
+                "email": payload.get("em") or None,
+                "avatar": payload.get("av") or None,
+                "created_at": float(payload.get("ca") or payload.get("iat") or time.time()),
+                "rehydrated": True,
+            }
+            users[uname] = u
+            try:
+                _write_json(USERS_FILE, users)
+            except OSError:
+                pass
     return _public_user(uname, u)
 
 
@@ -129,7 +195,7 @@ def verify_token(token: str | None) -> dict | None:
 def issue_admin_token() -> dict:
     now = int(time.time())
     exp = now + 7 * 86400
-    tok = _sign_payload({"role": "admin", "u": config.ADMIN_USERNAME, "iat": now, "exp": exp})
+    tok = _sign_payload({"role": "admin", "u": config.ADMIN_USERNAME, "iat": now, "exp": exp}, secret=_get_admin_secret())
     return {
         "admin_token": tok,
         "admin_username": config.ADMIN_USERNAME,
@@ -138,7 +204,7 @@ def issue_admin_token() -> dict:
 
 
 def verify_admin_token(token: str | None) -> dict | None:
-    payload = _verify_payload(token)
+    payload = _verify_payload(token, secret=_get_admin_secret())
     if not payload or payload.get("role") != "admin":
         return None
     return {
@@ -205,7 +271,7 @@ def register(username: str, password: str, display_name: str = "") -> dict:
         _write_json(USERS_FILE, users)
         pub = _public_user(uname, users[uname])
 
-    return {"token": _sign_token(uname), "user": pub}
+    return {"token": _sign_token(uname, pub), "user": pub}
 
 
 def login(username: str, password: str) -> dict:
@@ -221,7 +287,8 @@ def login(username: str, password: str) -> dict:
     _, h = _hash_password(password or "", u.get("salt"))
     if not hmac.compare_digest(h, u.get("hash", "")):
         raise ValueError("Sai tên đăng nhập hoặc mật khẩu.")
-    return {"token": _sign_token(uname), "user": _public_user(uname, u)}
+    pub = _public_user(uname, u)
+    return {"token": _sign_token(uname, pub), "user": pub}
 
 
 def upsert_oauth_user(
@@ -261,7 +328,7 @@ def upsert_oauth_user(
             u["last_login_at"] = now
             _write_json(USERS_FILE, users)
             pub = _public_user(found_uname, u)
-            return {"token": _sign_token(found_uname), "user": pub}
+            return {"token": _sign_token(found_uname, pub), "user": pub}
 
         prefix = "gg" if prov == "google" else "fb"
         seed = (clean_email.split("@")[0] if clean_email else clean_name) or pid
@@ -287,7 +354,7 @@ def upsert_oauth_user(
         _write_json(USERS_FILE, users)
         pub = _public_user(cand, users[cand])
 
-    return {"token": _sign_token(cand), "user": pub}
+    return {"token": _sign_token(cand, pub), "user": pub}
 
 
 # ---------- Lịch sử xem tách riêng tuyệt đối theo từng IP (Khách) & từng Tài khoản ----------
