@@ -27,22 +27,26 @@ DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 _tb = os.getenv("GEMINI_THINKING_BUDGET")
 GEMINI_THINKING_BUDGET = int(_tb) if _tb not in (None, "") else None
 
-# Whisper dự phòng khi chưa có GEMINI_API_KEY hoặc người dùng chọn chế độ miễn phí
-WHISPER_MODEL = os.getenv("WHISPER_MODEL", "base")
-
-# Xử lý (cân bằng tốc độ song song mạng Gemini/Edge TTS và giới hạn 512MB RAM / 0.1 vCPU trên Render Free tránh OOM khởi động lại)
+# Xử lý (tối ưu nghiêm ngặt cho Render Free 512MB RAM / 0.1 vCPU để tuyệt đối không bao giờ OOM khởi động lại)
 _IS_RENDER = bool(os.getenv("RENDER"))
-CONCURRENCY = int(os.getenv("CONCURRENCY", "3" if _IS_RENDER else "6"))
+
+# Whisper dự phòng khi chưa có GEMINI_API_KEY hoặc người dùng chọn chế độ miễn phí (trên Render Free bắt buộc dùng tiny)
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "tiny" if _IS_RENDER else "base")
+# Trên Render Free 512MB, không tự nạp Whisper nặng ~290MB khi Gemini chỉ chạm giới hạn tạm thời (tránh OOM sập toàn bộ phiên đang xem)
+ALLOW_RENDER_WHISPER_FALLBACK = os.getenv("ALLOW_RENDER_WHISPER_FALLBACK", "0") == "1"
+
+CONCURRENCY = int(os.getenv("CONCURRENCY", "2" if _IS_RENDER else "6"))
 CPU_CONCURRENCY = int(os.getenv("CPU_CONCURRENCY", "1" if _IS_RENDER else str(max(2, min(4, os.cpu_count() or 2)))))
-MAX_ACTIVE_JOBS = int(os.getenv("MAX_ACTIVE_JOBS", "2" if _IS_RENDER else "4"))
+MAX_ACTIVE_JOBS = int(os.getenv("MAX_ACTIVE_JOBS", "1" if _IS_RENDER else "4"))
+MAX_CACHED_JOBS_IN_RAM = int(os.getenv("MAX_CACHED_JOBS_IN_RAM", "3" if _IS_RENDER else "24"))
 MAX_HEIGHT = int(os.getenv("MAX_HEIGHT", "720"))
 MAX_DURATION = int(os.getenv("MAX_DURATION", str(6 * 3600)))  # giây, hỗ trợ phim/video rất dài tới 6 tiếng
 X264_PRESET = os.getenv("X264_PRESET", "ultrafast")
 DEMUCS_MODEL = os.getenv("DEMUCS_MODEL", "htdemucs")
-DISABLE_DEMUCS = os.getenv("DISABLE_DEMUCS", "0") == "1"
-JOB_TTL_HOURS = float(os.getenv("JOB_TTL_HOURS", "48"))
+DISABLE_DEMUCS = os.getenv("DISABLE_DEMUCS", "1" if _IS_RENDER else "0") == "1"
+JOB_TTL_HOURS = float(os.getenv("JOB_TTL_HOURS", "6" if _IS_RENDER else "48"))
 KEEPALIVE_IDLE_SECONDS = int(os.getenv("KEEPALIVE_IDLE_SECONDS", str(3 * 3600)))  # giữ máy chủ thức 3 tiếng cho phiên đang xem/tạm dừng
-MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "500"))
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "200" if _IS_RENDER else "500"))
 
 # Bảo mật chủ sở hữu & tên miền hợp lệ (ngăn web lạ nhúng hoặc ăn cắp API)
 SITE_SLUG = "dquan169-dichphim"

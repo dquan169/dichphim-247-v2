@@ -15,13 +15,12 @@ import urllib.parse
 import urllib.request
 
 import httpx
-from yt_dlp import YoutubeDL
-from yt_dlp.utils import DownloadError
 
 from . import config, media
 
 _RESOLVE_CACHE: dict[tuple[str, bool, str], tuple[float, dict]] = {}
 _RESOLVE_CACHE_TTL = 90.0
+_RESOLVE_CACHE_MAX = 16 if config._IS_RENDER else 64
 
 # Các CDN không cho phép gắn Referer giả của trang web khác (gắn vào dễ trả 403 Forbidden)
 _NO_FORCE_REFERER_HOSTS = ("googlevideo.com", "fbcdn.net", "cdninstagram.com", "snssdk.com", "douyinvod.com")
@@ -457,7 +456,8 @@ def _extract_cookie_header(cookiejar, target_url: str) -> str | None:
         return None
 
 
-def _extract_with_opts(url: str, opts: dict) -> tuple[dict, YoutubeDL]:
+def _extract_with_opts(url: str, opts: dict) -> tuple[dict, object]:
+    from yt_dlp import YoutubeDL
     ydl = YoutubeDL(opts)
     with ydl:
         info = ydl.extract_info(url, download=False)
@@ -474,11 +474,11 @@ def _extract_with_opts(url: str, opts: dict) -> tuple[dict, YoutubeDL]:
 def _cache_put(key: tuple[str, bool, str], result: dict) -> dict:
     if result and not result.get("is_live"):
         now = time.time()
-        if len(_RESOLVE_CACHE) > 64:
+        if len(_RESOLVE_CACHE) >= _RESOLVE_CACHE_MAX:
             for k, (ts, _) in list(_RESOLVE_CACHE.items()):
                 if now - ts > _RESOLVE_CACHE_TTL:
                     _RESOLVE_CACHE.pop(k, None)
-            if len(_RESOLVE_CACHE) > 64:
+            if len(_RESOLVE_CACHE) >= _RESOLVE_CACHE_MAX:
                 _RESOLVE_CACHE.clear()
         _RESOLVE_CACHE[key] = (now, copy.deepcopy(result))
     return result
@@ -534,6 +534,7 @@ def resolve(url: str, _depth: int = 0, prefer_muxed: bool = False) -> dict:
         alt1["extractor_args"] = {"youtube": {"player_client": ["tv_embedded", "mweb", "web"]}}
         attempts.append(alt1)
 
+    from yt_dlp.utils import DownloadError
     info = None
     ydl = None
     last_err: Exception | None = None

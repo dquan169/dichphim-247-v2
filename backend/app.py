@@ -1,6 +1,7 @@
 """API + phục vụ giao diện. Chạy: uvicorn backend.app:app --host 0.0.0.0 --port 8000"""
 import asyncio
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 import hashlib
 import hmac
@@ -31,28 +32,68 @@ JOBS: dict[str, Job] = {}
 _ADMIN_FAILS: dict[str, list[float]] = defaultdict(list)
 
 
+def _prune_jobs_and_memory(trim_heap: bool = True) -> None:
+    """Dọn bớt phiên cũ khỏi RAM & ổ đĩa tạm + thu hồi heap C để tuyệt đối không tràn 512MB RAM trên Render Free."""
+    now = time.time()
+    cutoff = now - config.JOB_TTL_HOURS * 3600
+
+    # 1. Xả mô hình Whisper nếu nhàn rỗi (thu hồi ~240MB RAM)
+    translator.unload_whisper_if_idle(60.0 if config._IS_RENDER else 300.0)
+
+    # 2. Giữ giới hạn số phiên không hoạt động trong RAM (vẫn khôi phục từ đĩa nếu người dùng mở lại)
+    inactive = [j for j in JOBS.values() if not j.active]
+    inactive.sort(key=lambda j: (getattr(j, "last_access", j.created), j.created), reverse=True)
+    for j in inactive[config.MAX_CACHED_JOBS_IN_RAM:]:
+        JOBS.pop(j.id, None)
+
+    # 3. Xoá thư mục phiên quá hạn (hoặc dư quá nhiều trên Render Free) để giảm page-cache ổ đĩa tạm
+    try:
+        job_dirs = [
+            d for d in config.DATA_DIR.iterdir()
+            if d.is_dir() and re.fullmatch(r"[a-f0-9]{10}", d.name)
+        ]
+        job_dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
+        max_disk_dirs = 4 if config._IS_RENDER else 64
+        for idx, d in enumerate(job_dirs):
+            j_obj = JOBS.get(d.name)
+            if j_obj is not None and j_obj.active:
+                continue
+            expired = d.stat().st_mtime < cutoff
+            overflow = idx >= max_disk_dirs and (j_obj is None or (now - getattr(j_obj, "last_access", j_obj.created)) > 1800)
+            if expired or overflow:
+                JOBS.pop(d.name, None)
+                shutil.rmtree(d, ignore_errors=True)
+    except Exception:
+        pass
+
+    if trim_heap:
+        media.trim_memory(collect_gc=True)
+
+
 async def _keepalive_loop():
-    """Giữ máy chủ Render không bị ngủ giữa chừng khi đang có video dịch nền hoặc người dùng vừa tạm dừng chuyển sang app khác (FB/Zalo...)."""
+    """Giữ máy chủ Render không bị ngủ giữa chừng khi đang dịch/xem & định kỳ dọn bộ nhớ RAM mỗi 60 giây."""
     ext_url = (
         os.getenv("RENDER_EXTERNAL_URL")
         or config.PUBLIC_BACKEND_URL
         or ("https://dichphim-live.onrender.com" if os.getenv("RENDER") else "")
     ).strip().rstrip("/")
-    if not ext_url:
-        return
-    ping_url = f"{ext_url}/api/ping"
+    ping_url = f"{ext_url}/api/ping" if ext_url else ""
+    last_ping = 0.0
     while True:
-        await asyncio.sleep(240)
+        await asyncio.sleep(60)
         try:
+            _prune_jobs_and_memory(trim_heap=True)
             now = time.time()
-            keep_alive = any(
-                j.status in ("resolving", "processing")
-                or (j.status in ("paused", "done") and (now - getattr(j, "last_access", j.created)) < config.KEEPALIVE_IDLE_SECONDS)
-                for j in JOBS.values()
-            )
-            if keep_alive:
-                async with httpx.AsyncClient(timeout=10.0) as client:
-                    await client.get(ping_url)
+            if ping_url and (now - last_ping) >= 240:
+                keep_alive = any(
+                    j.status in ("resolving", "processing")
+                    or (j.status in ("paused", "done") and (now - getattr(j, "last_access", j.created)) < config.KEEPALIVE_IDLE_SECONDS)
+                    for j in JOBS.values()
+                )
+                if keep_alive:
+                    last_ping = now
+                    async with httpx.AsyncClient(timeout=10.0) as client:
+                        await client.get(ping_url)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -61,19 +102,32 @@ async def _keepalive_loop():
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    loop = asyncio.get_running_loop()
+    # Giới hạn chặt số luồng ThreadPoolExecutor (trên Render tránh tạo 32 luồng sinh 32 glibc malloc arenas gây phình RAM!)
+    executor = ThreadPoolExecutor(max_workers=2 if config._IS_RENDER else 6, thread_name_prefix="dp-worker")
+    loop.set_default_executor(executor)
+
     cutoff = time.time() - config.JOB_TTL_HOURS * 3600
+    restored_candidates: list[Path] = []
     for d in config.DATA_DIR.iterdir():
         if d.is_dir() and re.fullmatch(r"[a-f0-9]{10}", d.name):
             if d.stat().st_mtime < cutoff:
                 shutil.rmtree(d, ignore_errors=True)
             else:
-                restored = Job.load_from_disk(d.name)
-                if restored:
-                    JOBS[restored.id] = restored
-    loop = asyncio.get_running_loop()
+                restored_candidates.append(d)
+    restored_candidates.sort(key=lambda d: d.stat().st_mtime, reverse=True)
+    for d in restored_candidates[: config.MAX_CACHED_JOBS_IN_RAM]:
+        restored = Job.load_from_disk(d.name)
+        if restored:
+            JOBS[restored.id] = restored
+
     loop.run_in_executor(None, separation.warmup)
-    if os.getenv("WARMUP_WHISPER", "1") == "1" and translator.whisper_available():
+    if os.getenv("WARMUP_WHISPER", "0" if config._IS_RENDER else "1") == "1" and translator.whisper_available():
         loop.run_in_executor(None, translator._get_whisper)
+    media.trim_memory(collect_gc=True)
+    rss_boot, hwm_boot = media.get_memory_mb()
+    log.info("Khởi động hoàn tất: RSS=%.1fMB HWM=%.1fMB (Render=%s, max_jobs=%d, concurrency=%d)",
+             rss_boot, hwm_boot, config._IS_RENDER, config.MAX_ACTIVE_JOBS, config.CONCURRENCY)
     keepalive_task = asyncio.create_task(_keepalive_loop())
     yield
     keepalive_task.cancel()
@@ -84,6 +138,7 @@ async def lifespan(_: FastAPI):
     for j in list(JOBS.values()):
         if j.active:
             await j.stop()
+    executor.shutdown(wait=False)
 
 
 app = FastAPI(title="Dịch Phim Live · dquan169-dichphim", lifespan=lifespan)
@@ -243,7 +298,8 @@ async def health_head():
 @app.get("/api/ping")
 async def ping():
     active = sum(1 for j in JOBS.values() if j.status in ("resolving", "processing"))
-    return {"ok": True, "active_jobs": active}
+    rss_mb, hwm_mb = media.get_memory_mb()
+    return {"ok": True, "active_jobs": active, "jobs_in_ram": len(JOBS), "rss_mb": rss_mb, "hwm_mb": hwm_mb}
 
 
 @app.get("/api/health")
@@ -813,6 +869,7 @@ async def create_job(
     active = [j for j in JOBS.values() if j.active]
     if len(active) >= config.MAX_ACTIVE_JOBS:
         await _pick_eviction_victim(active).stop()
+    _prune_jobs_and_memory(trim_heap=config._IS_RENDER)
 
     opts = JobOptions(
         target_lang=body.target_lang,
@@ -929,7 +986,7 @@ async def create_upload_job(
     try:
         with dest.open("wb") as out_f:
             while True:
-                chunk = await file.read(1024 * 1024)
+                chunk = await file.read(256 * 1024)
                 if not chunk:
                     break
                 total_bytes += len(chunk)
@@ -962,6 +1019,7 @@ async def create_upload_job(
     active = [j for j in JOBS.values() if j.active]
     if len(active) >= config.MAX_ACTIVE_JOBS:
         await _pick_eviction_victim(active).stop()
+    _prune_jobs_and_memory(trim_heap=config._IS_RENDER)
 
     opts = JobOptions(
         target_lang=target_lang,

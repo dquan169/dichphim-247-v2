@@ -2,6 +2,8 @@
 kèm dự phòng ffmpeg, cắt luồng copy H.264 giữ nguyên 100% chất lượng hình ảnh gốc & phân đoạn thích ứng khởi phát nhanh.
 """
 import asyncio
+import ctypes
+import gc
 import io
 import json
 import logging
@@ -26,6 +28,44 @@ VOICE_SR = config.VOICE_SAMPLE_RATE
 
 _CPU_SEM: asyncio.Semaphore | None = None
 _CPU_SEM_LOOP = None
+_LIBC = None
+
+
+def _get_libc():
+    global _LIBC
+    if _LIBC is None:
+        try:
+            _LIBC = ctypes.CDLL("libc.so.6")
+        except Exception:
+            _LIBC = False
+    return _LIBC or None
+
+
+def get_memory_mb() -> tuple[float, float]:
+    """Trả về (VmRSS_MB, VmHWM_MB) thực tế của tiến trình Python hiện tại trên Linux."""
+    rss = hwm = 0.0
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    rss = int(line.split()[1]) / 1024.0
+                elif line.startswith("VmHWM:"):
+                    hwm = int(line.split()[1]) / 1024.0
+    except Exception:
+        pass
+    return round(rss, 1), round(hwm, 1)
+
+
+def trim_memory(collect_gc: bool = True) -> None:
+    """Thu gom rác Python và gọi glibc malloc_trim(0) để trả ngay bộ nhớ heap C (PyAV/numpy) về hệ điều hành."""
+    if collect_gc:
+        gc.collect()
+    libc = _get_libc()
+    if libc is not None:
+        try:
+            libc.malloc_trim(0)
+        except Exception:
+            pass
 
 
 def get_cpu_sem() -> asyncio.Semaphore:
@@ -204,6 +244,8 @@ def build_segmenter_cmd(
     """
     seek_sec = max(0.0, float(start_at or 0.0)) if not is_live else 0.0
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"]
+    if config._IS_RENDER:
+        cmd += ["-probesize", "2000000", "-analyzeduration", "2000000"]
     v_idx = a_idx = None
     for i, s in enumerate(streams):
         is_http = s["url"].startswith(("http://", "https://"))
@@ -445,6 +487,7 @@ def _pyav_extract_segment_audio_sync(raw_ts: Path, need_ai_mp3: bool = True) -> 
                 pcm_chunks.append(np.frombuffer(raw_b, dtype=np.float32).reshape(-1, 2).copy())
 
     audio = np.concatenate(pcm_chunks, axis=0) if pcm_chunks else np.zeros((0, 2), np.float32)
+    pcm_chunks.clear()
 
     # Căn khớp chặt audio[0] == v_start (cả chiều a_start < v_start do cắt keyframe -c:v copy lẫn chiều a_start > v_start)
     if a_start is not None and len(audio) > 0:
@@ -452,7 +495,7 @@ def _pyav_extract_segment_audio_sync(raw_ts: Path, need_ai_mp3: bool = True) -> 
         if -6.0 < diff < -0.015:
             trim_n = int(round((-diff) * SR))
             if 0 < trim_n < len(audio):
-                audio = audio[trim_n:].copy()
+                audio = np.ascontiguousarray(audio[trim_n:])
         elif 0.015 < diff < 6.0:
             pad_n = int(round(diff * SR))
             if pad_n > 0:
@@ -465,6 +508,7 @@ def _pyav_extract_segment_audio_sync(raw_ts: Path, need_ai_mp3: bool = True) -> 
         out_buf = io.BytesIO()
         _pyav_encode_mp3_sync(mono, out_buf, mono=True, bitrate="32k", src_sr=SR, out_sr=16000)
         mp3 = out_buf.getvalue()
+        del mono, out_buf
     return audio, mp3, v_start, a_start
 
 
@@ -567,6 +611,7 @@ def _pyav_decode_sync(src: Path | bytes, sr: int = SR, mono: bool = False, filte
                     break
 
     raw_bytes = b"".join(chunks)
+    chunks.clear()
     if not raw_bytes:
         return np.zeros((0,) if mono else (0, 2), np.float32)
     arr = np.frombuffer(raw_bytes, dtype=np.float32)
@@ -579,8 +624,9 @@ def _pyav_filter_pcm_sync(pcm: np.ndarray, sr: int, filter_chain: str) -> np.nda
     mono = pcm.ndim == 1
     layout = "mono" if mono else "stereo"
     bps = 4 if mono else 8
-    raw_in = np.ascontiguousarray(pcm, dtype=np.float32).tobytes()
-    total_samples = len(pcm)
+    arr_in = np.ascontiguousarray(pcm, dtype=np.float32)
+    raw_view = memoryview(arr_in).cast("B")
+    total_samples = len(arr_in)
 
     g = av.filter.Graph()
     prev = g.add_abuffer(sample_rate=sr, format="fltp", layout=layout)
@@ -606,7 +652,7 @@ def _pyav_filter_pcm_sync(pcm: np.ndarray, sr: int, filter_chain: str) -> np.nda
         cnt = min(step, total_samples - off)
         fr = av.AudioFrame(format="flt", layout=layout, samples=cnt)
         fr.sample_rate = sr
-        fr.planes[0].update(raw_in[off * bps : (off + cnt) * bps])
+        fr.planes[0].update(raw_view[off * bps : (off + cnt) * bps])
         for rf in res.resample(fr):
             if rf.samples <= 0:
                 continue
@@ -643,6 +689,7 @@ def _pyav_filter_pcm_sync(pcm: np.ndarray, sr: int, filter_chain: str) -> np.nda
             break
 
     raw_bytes = b"".join(chunks)
+    chunks.clear()
     if not raw_bytes:
         return np.zeros((0,) if mono else (0, 2), np.float32)
     arr = np.frombuffer(raw_bytes, dtype=np.float32)
@@ -655,7 +702,8 @@ async def decode_audio(src: Path | bytes, *, sr: int = SR, mono: bool = False) -
         return np.zeros((0,) if mono else (0, 2), np.float32)
     if _HAS_AV:
         try:
-            return await asyncio.to_thread(_pyav_decode_sync, src, sr, mono, None)
+            async with get_cpu_sem():
+                return await asyncio.to_thread(_pyav_decode_sync, src, sr, mono, None)
         except Exception as e:
             log.debug("PyAV decode_audio fallback ffmpeg: %s", e)
 
@@ -709,7 +757,8 @@ async def atempo(pcm: np.ndarray, tempo: float, *, sr: int = SR) -> np.ndarray:
         return pcm
     if _HAS_AV:
         try:
-            return await asyncio.to_thread(_pyav_filter_pcm_sync, pcm, sr, f"atempo={t_val:.4f}")
+            async with get_cpu_sem():
+                return await asyncio.to_thread(_pyav_filter_pcm_sync, pcm, sr, f"atempo={t_val:.4f}")
         except Exception as e:
             log.debug("PyAV atempo fallback ffmpeg: %s", e)
 
@@ -794,7 +843,8 @@ async def decode_audio_with_fx(
 
     if _HAS_AV:
         try:
-            return await asyncio.to_thread(_pyav_decode_sync, src, sr, mono, chain)
+            async with get_cpu_sem():
+                return await asyncio.to_thread(_pyav_decode_sync, src, sr, mono, chain)
         except Exception as e:
             log.debug("PyAV decode_audio_with_fx fallback ffmpeg: %s", e)
 
@@ -818,7 +868,8 @@ async def apply_ai_voice_fx(pcm: np.ndarray, mode: str = "crisp", *, sr: int = S
     flt = build_ai_fx_chain(mode, sr=sr)
     if _HAS_AV:
         try:
-            return await asyncio.to_thread(_pyav_filter_pcm_sync, pcm, sr, flt)
+            async with get_cpu_sem():
+                return await asyncio.to_thread(_pyav_filter_pcm_sync, pcm, sr, flt)
         except Exception as e:
             log.debug("PyAV apply_ai_voice_fx fallback ffmpeg: %s", e)
 
@@ -892,6 +943,7 @@ async def mux_silent(raw_ts: Path, duration: float, out_ts: Path, start: float |
     async with get_cpu_sem():
         await run([
             "ffmpeg", "-v", "error", "-y", "-copyts",
+            "-probesize", "1000000", "-analyzeduration", "1000000",
             "-i", str(raw_ts),
             "-f", "lavfi", "-t", f"{dur + 0.5:.3f}", "-itsoffset", f"{start:.6f}",
             "-i", "anullsrc=r=24000:cl=mono",
@@ -924,7 +976,7 @@ def _pyav_encode_mp3_sync(
         arr = np.ascontiguousarray(arr[lame_skip:])
     if len(arr) == 0:
         arr = np.zeros((1152,) if in_mono else (1152, 2), dtype=np.float32)
-    raw_in = arr.tobytes()
+    raw_view = memoryview(arr).cast("B")
     total_samples = len(arr)
     br = _parse_bitrate(bitrate, default=48000)
 
@@ -940,7 +992,7 @@ def _pyav_encode_mp3_sync(
             cnt = min(step, total_samples - off)
             fr = av.AudioFrame(format="flt", layout=in_layout, samples=cnt)
             fr.sample_rate = src_sr
-            fr.planes[0].update(raw_in[off * bps : (off + cnt) * bps])
+            fr.planes[0].update(raw_view[off * bps : (off + cnt) * bps])
             for rf in res.resample(fr):
                 rf.pts = None
                 for pkt in os_.encode(rf):

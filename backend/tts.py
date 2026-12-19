@@ -21,14 +21,15 @@ log = logging.getLogger("dichphim.tts")
 SR = media.SR
 VSR = media.VOICE_SR  # 24kHz mono gốc của Edge TTS / BytePlus & đầu ra voice_*.mp3 (nhẹ hơn 3.7x!)
 
-# Cho phép 16 kết nối WebSocket song song tới Bing TTS & 10 HTTP keep-alive tới BytePlus TTS
-_WS_SEM = asyncio.Semaphore(16)
-_BP_SEM = asyncio.Semaphore(10)
+# Giới hạn kết nối WebSocket tới Bing TTS & HTTP keep-alive tới BytePlus TTS (nhẹ RAM trên Render Free)
+_WS_SEM = asyncio.Semaphore(8 if config._IS_RENDER else 16)
+_BP_SEM = asyncio.Semaphore(6 if config._IS_RENDER else 10)
 _BP_CLIENT: httpx.AsyncClient | None = None
 _GTTS_CLIENT: httpx.AsyncClient | None = None
 _BP_SPEAKER_COOLDOWN: dict[str, float] = {}
 _BP_AUTH_COOLDOWN_UNTIL: float = 0.0
 _PREVIEW_CACHE: dict[tuple[str, str, float], bytes] = {}
+_PREVIEW_CACHE_MAX = 20 if config._IS_RENDER else 120
 GTTS_MARKER = "__gtts__"
 _BP_FIXED_APP_KEY = "aGjiRDfUWi"
 
@@ -926,7 +927,7 @@ async def preview_mp3(preset_id: str, dub_style: str = "natural", dub_speed: flo
         else:
             data = await _synth_mp3_bytes(sample_text, preset["voice"], rate=rate, pitch_hz=pitch, lang="vi")
     if data:
-        if len(_PREVIEW_CACHE) > 120:
+        if len(_PREVIEW_CACHE) >= _PREVIEW_CACHE_MAX:
             _PREVIEW_CACHE.clear()
         _PREVIEW_CACHE[key] = data
     return data

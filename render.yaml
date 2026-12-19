@@ -16,11 +16,17 @@ services:
       - key: WHISPER_MODEL
         value: tiny
       - key: CONCURRENCY
-        value: "3"
+        value: "2"
       - key: CPU_CONCURRENCY
         value: "1"
       - key: MAX_ACTIVE_JOBS
+        value: "1"
+      - key: MALLOC_ARENA_MAX
         value: "2"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: OMP_NUM_THREADS
+        value: "1"
       - key: X264_PRESET
         value: ultrafast
       - key: ADMIN_USERNAME

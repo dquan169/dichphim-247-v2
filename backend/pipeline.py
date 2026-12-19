@@ -262,8 +262,8 @@ class Job:
         if self.paused or not self.proc or self.proc.returncode is not None or self.info.get("is_live"):
             return
         pending = len(self.segments) - self._done_count()
-        hi = 6 if config._IS_RENDER else 8
-        lo = 3 if config._IS_RENDER else 4
+        hi = 3 if config._IS_RENDER else 8
+        lo = 1 if config._IS_RENDER else 4
         try:
             if not self.proc_paused and pending >= hi and not self.stopped:
                 os.kill(self.proc.pid, signal.SIGSTOP)
@@ -561,6 +561,7 @@ class Job:
                         vf = f"voice_{i:05d}_{sig}.mp3"
                         await media.encode_mp3(voice_pcm, self.out_dir / vf, mono=True, bitrate="48k", src_sr=VSR)
                         seg["voice_file"] = vf
+                    del voice_pcm
                     seg["has_voice"] = has_voice
                     seg["voice_ver"] = gen
                     seg["status"] = "done"
@@ -575,8 +576,18 @@ class Job:
                 self.processed_seconds += dur
                 self.ready.add(i)
                 self._publish()
+                if config._IS_RENDER and (i + 1) % 4 == 0:
+                    media.trim_memory(collect_gc=True)
 
-        tasks = [asyncio.create_task(_proc_yt_seg(seg)) for seg in new_segs]
+        seg_queue = deque(new_segs)
+
+        async def _yt_worker() -> None:
+            while seg_queue and not self.stopped:
+                seg_item = seg_queue.popleft()
+                await _proc_yt_seg(seg_item)
+
+        n_workers = max(1, min(config.CONCURRENCY, len(new_segs)))
+        tasks = [asyncio.create_task(_yt_worker()) for _ in range(n_workers)]
         for t in tasks:
             self.tasks.add(t)
             t.add_done_callback(self.tasks.discard)
@@ -977,7 +988,7 @@ class Job:
         dur: float,
         n_samples: int,
         opts_snapshot: JobOptions,
-    ) -> tuple[np.ndarray, list[tuple[int, np.ndarray | None]], bool]:
+    ) -> tuple[np.ndarray, list[bool], bool]:
         if opts_snapshot.voice == "off" or not lines:
             return np.zeros((n_samples,), np.float32), [], False
 
@@ -1041,17 +1052,21 @@ class Job:
                 log.warning("[%s] TTS câu %d lỗi sau khi thử lại (%s) → giữ câu gốc", self.id, k + 1, exc)
                 return k, None
 
-        synth_results = await asyncio.gather(*(synth(k, ln) for k, ln in enumerate(lines)))
+        synth_results = list(await asyncio.gather(*(synth(k, ln) for k, ln in enumerate(lines))))
 
         rms_vals = [float(ln.get("rms", 0.0)) for ln in lines if float(ln.get("rms", 0.0)) > 0.008]
         med_rms = float(np.median(rms_vals)) if rms_vals else 0.06
 
         voice = np.zeros((n_samples,), np.float32)
+        ok_flags = [False] * len(lines)
         dubbed_count = 0
         cursor = 0
-        for k, pcm in synth_results:
+        for idx_r in range(len(synth_results)):
+            k, pcm = synth_results[idx_r]
+            synth_results[idx_r] = (k, None)
             if pcm is None or len(pcm) == 0:
                 continue
+            ok_flags[k] = True
             dubbed_count += 1
             # Bù sớm 60ms (khớp độ trễ phát âm & mở loa WebAudio) để tiếng thuyết minh chạm tai đúng lúc nhân vật mở miệng!
             lead_start = max(0.0, float(lines[k]["start"]) - 0.06) if lines[k]["start"] >= 0.06 else float(lines[k]["start"])
@@ -1073,6 +1088,8 @@ class Job:
                     clip = media.fade_out(clip.copy(), seconds=0.04, sr=VSR)
                 voice[off:end] += clip * (dyn * t_scale)
                 cursor = end + int(0.008 * VSR)
+            del pcm
+        synth_results.clear()
 
         if dubbed_count > 0:
             if shared_fx:
@@ -1084,7 +1101,7 @@ class Job:
             voice = media.master_voice_pcm(voice, target_rms=0.21, peak_limit=0.94)
         v_peak = float(np.abs(voice).max()) if len(voice) else 0.0
         has_voice = dubbed_count > 0 and v_peak > 1e-4
-        return voice, synth_results, has_voice
+        return voice, ok_flags, has_voice
 
     # ---------- đổi giọng thuyết minh trực tiếp trong lúc đang xem ----------
     async def update_voice(
@@ -1181,7 +1198,7 @@ class Job:
                 await _redub_one(need_synth[0])
                 rest = need_synth[1:]
                 if rest and gen == self.voice_generation:
-                    rsem = asyncio.Semaphore(4)
+                    rsem = asyncio.Semaphore(2 if config._IS_RENDER else 4)
 
                     async def _run_rest(s: dict):
                         async with rsem:
@@ -1192,6 +1209,9 @@ class Job:
                     self.save_snapshot(force=True)
             except asyncio.CancelledError:
                 return
+            finally:
+                if config._IS_RENDER:
+                    media.trim_memory(collect_gc=True)
 
         if need_synth:
             self.redub_task = asyncio.create_task(_redub_worker())
@@ -1233,8 +1253,10 @@ class Job:
             self.processed_seconds += seg["duration"]
             self.ready.add(i)
             self._publish()
-            if config._IS_RENDER and (i + 1) % 8 == 0:
-                gc.collect()
+            if config._IS_RENDER:
+                rss_now, _ = media.get_memory_mb()
+                if (i + 1) % 3 == 0 or rss_now >= 240.0:
+                    media.trim_memory(collect_gc=True)
 
     async def _process_inner(self, seg: dict, raw, out) -> int:
         i = seg["index"]
@@ -1242,8 +1264,9 @@ class Job:
         opts_snap = JobOptions(**asdict(self.opts))
         gen = self.voice_generation
 
+        allow_whisper_fb = translator.whisper_available() and (not config._IS_RENDER or config.ALLOW_RENDER_WHISPER_FALLBACK)
         use_gemini = (opts_snap.engine == "gemini") or (
-            opts_snap.engine == "auto" and bool(config.get_gemini_key()) and not translator.gemini_in_cooldown()
+            opts_snap.engine == "auto" and bool(config.get_gemini_key()) and (not allow_whisper_fb or not translator.gemini_in_cooldown())
         )
 
         # Đọc 1 lượt duy nhất bằng PyAV: lấy v_start/a_start + giải mã PCM 44.1k & MP3 16k đã căn khớp sample-exact theo v_start
@@ -1260,7 +1283,7 @@ class Job:
                 av_shift = diff
                 trim_n = int(round((-diff) * SR))
                 if 0 < trim_n < len(audio):
-                    audio = audio[trim_n:].copy()
+                    audio = np.ascontiguousarray(audio[trim_n:])
 
         seg["v_start"] = v_start
         audio_peak = float(np.abs(audio).max()) if len(audio) > 0 else 0.0
@@ -1354,6 +1377,7 @@ class Job:
                     mux_task,
                     media.encode_mp3(audio, self.out_dir / f"bg_{i:05d}.mp3", mono=False, bitrate="64k", src_sr=SR),
                 )
+                del audio
                 return len(lines)
 
             spans = [(l["start"], l["end"]) for l in lines]
@@ -1366,22 +1390,22 @@ class Job:
 
             if opts_snap.audio_mode == "separate":
                 # Mặc định: chỉ tách riêng giọng nói gốc (Demucs hoặc STFT vector hoá siêu tốc) sang orig_speech, giữ nguyên 100% âm thanh nền & nhạc hát
-                (voice, synth_results, has_voice), (bg, orig_speech) = await asyncio.gather(tts_task, _run_sep())
+                (voice, ok_flags, has_voice), (bg, orig_speech) = await asyncio.gather(tts_task, _run_sep())
                 bg = bg[:n] if len(bg) >= n else np.pad(bg, ((0, n - len(bg)), (0, 0)))
                 orig_speech = orig_speech[:n] if len(orig_speech) >= n else np.pad(orig_speech, ((0, n - len(orig_speech)), (0, 0)))
-                for k, pcm in synth_results:
-                    if pcm is None or len(pcm) == 0:
+                for k, ok in enumerate(ok_flags):
+                    if not ok:
                         a = max(0, int(lines[k]["start"] * SR))
                         b = min(n, int(lines[k]["end"] * SR))
                         if b > a:
                             bg[a:b] = audio[a:b]
                             orig_speech[a:b] = 0.0
             else:
-                voice, synth_results, has_voice = await tts_task
+                voice, ok_flags, has_voice = await tts_task
                 ok_spans = [
                     (lines[k]["start"], lines[k]["end"])
-                    for k, pcm in synth_results
-                    if pcm is not None and len(pcm) > 0
+                    for k, ok in enumerate(ok_flags)
+                    if ok
                 ]
                 if opts_snap.audio_mode == "mute":
                     bg = np.zeros_like(audio)
@@ -1393,11 +1417,15 @@ class Job:
                     bg = audio.copy()
                     orig_speech = np.zeros_like(audio)
 
+            # Giải phóng mảng audio gốc (~4.5MB) ngay trước khi nén MP3
+            del audio
+
             bg_peak = float(np.abs(bg).max()) if len(bg) else 0.0
             if bg_peak > 0.99:
                 bg *= 0.99 / bg_peak
 
             sp_mono = (0.5 * (orig_speech[:, 0] + orig_speech[:, 1])).astype(np.float32) if len(orig_speech) else np.zeros((0,), np.float32)
+            del orig_speech
             sp_peak = float(np.abs(sp_mono).max()) if len(sp_mono) else 0.0
             if sp_peak > 0.99:
                 sp_mono *= 0.99 / sp_peak
@@ -1411,23 +1439,16 @@ class Job:
             if vf:
                 seg["voice_file"] = vf
 
-            # Chờ mux_task (thường đã hoàn tất từ trước lúc Gemini trả lời) đồng thời nén siêu tốc các kênh MP3 bằng PyAV:
-            # 1) bg_*.mp3: âm thanh nền + hiệu ứng + nhạc hát stereo giữ nguyên 100%,
-            # 2) speech_*.mp3: giọng nói gốc mono đã tách (mặc định 0%, cho phép tăng/giảm riêng),
-            # 3) voice_*.mp3: giọng thuyết minh 24kHz mono khớp khẩu hình (cho phép tăng/giảm 0–200%)!
-            io_tasks = [
-                mux_task,
-                media.encode_mp3(bg, self.out_dir / f"bg_{i:05d}.mp3", mono=False, bitrate="64k", src_sr=SR),
-            ]
+            # Chờ mux_task và nén từng kênh MP3 rồi giải phóng ngay từng mảng PCM để giữ đỉnh RAM cực thấp!
+            await mux_task
+            await media.encode_mp3(bg, self.out_dir / f"bg_{i:05d}.mp3", mono=False, bitrate="64k", src_sr=SR)
+            del bg
             if has_speech:
-                io_tasks.append(
-                    media.encode_mp3(sp_mono, self.out_dir / f"speech_{i:05d}.mp3", mono=True, bitrate="48k", src_sr=SR)
-                )
+                await media.encode_mp3(sp_mono, self.out_dir / f"speech_{i:05d}.mp3", mono=True, bitrate="48k", src_sr=SR)
+            del sp_mono
             if has_voice and vf:
-                io_tasks.append(
-                    media.encode_mp3(voice, self.out_dir / vf, mono=True, bitrate="48k", src_sr=VSR)
-                )
-            await asyncio.gather(*io_tasks)
+                await media.encode_mp3(voice, self.out_dir / vf, mono=True, bitrate="48k", src_sr=VSR)
+            del voice
             return len(lines)
         finally:
             if not mux_task.done():

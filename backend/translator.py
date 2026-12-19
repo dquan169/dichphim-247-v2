@@ -5,18 +5,20 @@
   khi chưa cấu hình GEMINI_API_KEY hoặc khi người dùng chọn chế độ miễn phí.
 """
 import asyncio
+import importlib.util
 import io
 import json
 import logging
 import os
 import threading
+import time
 
 import httpx
 import numpy as np
 from google import genai
 from google.genai import errors, types
 
-from . import config
+from . import config, media
 
 log = logging.getLogger("dichphim.translator")
 
@@ -67,16 +69,21 @@ _client = None
 _client_key = None
 _model_cooldown: dict[str, float] = {}
 _whisper_model = None
+_whisper_last_used: float = 0.0
 _whisper_lock = threading.Lock()
+_whisper_spec_cached: bool | None = None
 _MT_CLIENT: httpx.AsyncClient | None = None
 
 GEMINI_MODEL_CHAIN = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
     "gemini-3.6-flash",
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
-    "gemini-2.5-flash-lite",
 ]
 
 
@@ -98,8 +105,8 @@ def _gemini_gen_config(model_name: str, temperature: float = 0.22) -> types.Gene
         response_schema=SCHEMA,
     )
     m = (model_name or "").lower()
-    # Gemini 3.5+ / 3.6+ / 3.8+ / 4.x đã ngừng dùng temperature; chỉ gửi cho bản 2.5 / 3.1 cũ
-    if "2.5" in m or "3.1" in m:
+    # Gemini 3.5+ / 3.6+ / 3.8+ / 4.x đã ngừng dùng temperature; chỉ gửi cho bản 2.0 / 2.5 / 3.1
+    if "2.0" in m or "2.5" in m or "3.1" in m:
         cfg["temperature"] = temperature
 
     budget = config.GEMINI_THINKING_BUDGET
@@ -109,7 +116,7 @@ def _gemini_gen_config(model_name: str, temperature: float = 0.22) -> types.Gene
         cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
     elif any(k in m for k in ("3.8-flash", "3.7-flash", "gemini-4")):
         cfg["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
-    elif "3." in m or "flash" in m:
+    elif "3." in m:
         cfg["thinking_config"] = types.ThinkingConfig(thinking_level="MINIMAL")
     return types.GenerateContentConfig(**cfg)
 
@@ -137,7 +144,6 @@ def reset_cooldown() -> None:
 
 
 def _candidate_gemini_models() -> list[str]:
-    import time
     now = time.time()
     preferred = config.get_gemini_model()
     ordered = [preferred] + [m for m in GEMINI_MODEL_CHAIN if m != preferred]
@@ -149,11 +155,34 @@ def gemini_in_cooldown() -> bool:
 
 
 def whisper_available() -> bool:
-    try:
-        import faster_whisper  # noqa: F401
-        return True
-    except Exception:
+    """Kiểm tra cài đặt faster-whisper bằng importlib.util.find_spec (0 MB RAM — KHÔNG import ctranslate2/onnxruntime lúc khởi động!)."""
+    global _whisper_spec_cached
+    if _whisper_spec_cached is None:
+        try:
+            _whisper_spec_cached = importlib.util.find_spec("faster_whisper") is not None
+        except Exception:
+            _whisper_spec_cached = False
+    return _whisper_spec_cached
+
+
+def unload_whisper_if_idle(idle_seconds: float = 90.0) -> bool:
+    """Giải phóng mô hình Whisper (~240MB RAM) khỏi bộ nhớ khi không còn dùng tới."""
+    global _whisper_model
+    if _whisper_model is None:
         return False
+    if idle_seconds > 0 and (time.time() - _whisper_last_used) < idle_seconds:
+        return False
+    if not _whisper_lock.acquire(blocking=False):
+        return False
+    try:
+        if _whisper_model is None:
+            return False
+        _whisper_model = None
+        media.trim_memory(collect_gc=True)
+        log.info("Đã giải phóng mô hình Whisper nhàn rỗi khỏi RAM")
+        return True
+    finally:
+        _whisper_lock.release()
 
 
 def client() -> genai.Client:
@@ -434,13 +463,54 @@ Context:
 
 
 def _get_whisper():
-    global _whisper_model
+    global _whisper_model, _whisper_last_used
+    _whisper_last_used = time.time()
     if _whisper_model is None:
         from faster_whisper import WhisperModel
-        threads = min(2, max(1, os.cpu_count() or 2)) if os.getenv("RENDER") else max(1, min(4, os.cpu_count() or 2))
-        _whisper_model = WhisperModel(config.WHISPER_MODEL, device="cpu", compute_type="int8", cpu_threads=threads)
-        log.info("Đã nạp mô hình Whisper dự phòng (%s, int8, %d luồng)", config.WHISPER_MODEL, threads)
+        threads = 1 if config._IS_RENDER else max(1, min(4, os.cpu_count() or 2))
+        model_name = "tiny" if config._IS_RENDER else config.WHISPER_MODEL
+        _whisper_model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=threads)
+        log.info("Đã nạp mô hình Whisper dự phòng (%s, int8, %d luồng)", model_name, threads)
     return _whisper_model
+
+
+def _numpy_speech_spans(mono_16k: np.ndarray) -> list[tuple[float, float]]:
+    """Phát hiện đoạn có giọng nói bằng năng lượng khung thuần NumPy (0 MB RAM — tránh nạp onnxruntime Silero VAD trên Render Free)."""
+    sr = 16000
+    hop = 480  # 30ms
+    n_frames = len(mono_16k) // hop
+    if n_frames <= 0:
+        return []
+    frames = mono_16k[: n_frames * hop].reshape(n_frames, hop)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    pk = float(rms.max())
+    if pk < 0.008:
+        return []
+    noise = float(np.percentile(rms, 20))
+    thresh = max(0.010, noise * 2.0, pk * 0.14)
+    active = rms >= thresh
+    dur = len(mono_16k) / float(sr)
+    spans: list[list[float]] = []
+    in_seg = False
+    st = 0.0
+    for idx, val in enumerate(active):
+        if val and not in_seg:
+            in_seg = True
+            st = idx * 0.03
+        elif not val and in_seg:
+            in_seg = False
+            en = idx * 0.03
+            if spans and st - spans[-1][1] <= 0.36:
+                spans[-1][1] = en
+            else:
+                spans.append([st, en])
+    if in_seg:
+        en = dur
+        if spans and st - spans[-1][1] <= 0.36:
+            spans[-1][1] = en
+        else:
+            spans.append([st, en])
+    return [(max(0.0, a - 0.12), min(dur, b + 0.12)) for a, b in spans if (b - a) >= 0.12]
 
 
 def _to_mono_16k(pcm_stereo: np.ndarray | None) -> np.ndarray:
@@ -670,20 +740,24 @@ def _whisper_run(
     duration: float,
     prev_prompt: str = "",
 ) -> tuple[str | None, list[dict]]:
+    global _whisper_last_used
     mono_16k = _to_mono_16k(pcm_stereo)
     if len(mono_16k) < 1600:
         return None, []
 
-    from faster_whisper.vad import VadOptions, get_speech_timestamps
-    # Chỉ phát hiện giọng nói thoại thật (bỏ qua nhạc nền / đoạn hát nền), padding ngắn để khớp khẩu hình
-    vad_opts = VadOptions(
-        threshold=0.34,
-        min_speech_duration_ms=110,
-        min_silence_duration_ms=180,
-        speech_pad_ms=120,
-    )
-    vads = get_speech_timestamps(mono_16k, vad_opts)
-    speech_spans: list[tuple[float, float]] = [(v["start"] / 16000.0, v["end"] / 16000.0) for v in vads]
+    if config._IS_RENDER:
+        speech_spans = _numpy_speech_spans(mono_16k)
+    else:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+        # Chỉ phát hiện giọng nói thoại thật (bỏ qua nhạc nền / đoạn hát nền), padding ngắn để khớp khẩu hình
+        vad_opts = VadOptions(
+            threshold=0.34,
+            min_speech_duration_ms=110,
+            min_silence_duration_ms=180,
+            speech_pad_ms=120,
+        )
+        vads = get_speech_timestamps(mono_16k, vad_opts)
+        speech_spans = [(v["start"] / 16000.0, v["end"] / 16000.0) for v in vads]
     if not speech_spans:
         return None, []
 
@@ -706,6 +780,7 @@ def _whisper_run(
 
     with _whisper_lock:
         model = _get_whisper()
+        _whisper_last_used = time.time()
         clip_ts: list[float] = []
         for a, b in speech_spans:
             clip_ts.extend([a, b])
@@ -953,15 +1028,22 @@ async def transcribe_translate(audio_mp3: bytes, duration: float, target: str,
                                engine: str = "auto",
                                pcm_stereo: np.ndarray | None = None) -> dict:
     has_key = bool(config.get_gemini_key())
-    in_cooldown = gemini_in_cooldown() and engine == "auto" and whisper_available()
+    # Trên Render Free 512MB: nếu đã có GEMINI_API_KEY thì KHÔNG tự nạp Whisper (~290MB RAM) khi Gemini chỉ quá tải tạm thời
+    # vì nạp Whisper sẽ làm tràn giới hạn 512MB RAM khiến máy chủ bị Render khởi động lại, mất toàn bộ phiên đang xem!
+    allow_whisper_fallback = whisper_available() and (not config._IS_RENDER or config.ALLOW_RENDER_WHISPER_FALLBACK)
+    in_cooldown = gemini_in_cooldown() and engine == "auto" and allow_whisper_fallback
     use_gemini = (engine == "gemini") or (engine == "auto" and has_key and not in_cooldown)
     if use_gemini:
         try:
             return await _gemini_transcribe_translate(audio_mp3, duration, target, context, title)
         except Exception as e:
-            if engine == "auto" and whisper_available():
+            if engine == "auto" and allow_whisper_fallback:
                 log.warning("Gemini gặp lỗi (%s) → tự động chuyển sang Whisper dự phòng", e)
                 return await _whisper_transcribe_translate(audio_mp3, pcm_stereo, duration, target, context, title)
+            # Nếu toàn bộ mô hình Gemini vừa chạm giới hạn phút ngắn, chờ ngắn rồi thử lại 1 lượt thay vì làm tràn RAM máy chủ
+            if has_key and config._IS_RENDER and "429" in str(e):
+                await asyncio.sleep(3.0)
+                return await _gemini_transcribe_translate(audio_mp3, duration, target, context, title)
             raise
     if not whisper_available():
         raise GeminiError("Chưa cấu hình GEMINI_API_KEY và máy chủ chưa cài faster-whisper.")
