@@ -126,6 +126,11 @@ def save_runtime(
     google_client_secret: str | None = None,
     facebook_app_id: str | None = None,
     facebook_app_secret: str | None = None,
+    byteplus_api_key: str | None = None,
+    byteplus_app_id: str | None = None,
+    byteplus_access_key: str | None = None,
+    byteplus_tts_url: str | None = None,
+    byteplus_resource_id: str | None = None,
     new_admin_password: str | None = None,
 ) -> None:
     data = _load_runtime()
@@ -143,6 +148,11 @@ def save_runtime(
         ("google_client_secret", google_client_secret),
         ("facebook_app_id", facebook_app_id),
         ("facebook_app_secret", facebook_app_secret),
+        ("byteplus_api_key", byteplus_api_key),
+        ("byteplus_app_id", byteplus_app_id),
+        ("byteplus_access_key", byteplus_access_key),
+        ("byteplus_tts_url", byteplus_tts_url),
+        ("byteplus_resource_id", byteplus_resource_id),
     ):
         if val is not None:
             v = val.strip()
@@ -184,6 +194,46 @@ def get_gemini_model() -> str:
     return _load_runtime().get("gemini_model") or DEFAULT_GEMINI_MODEL
 
 
+DEFAULT_BYTEPLUS_TTS_URL = "https://voice.ap-southeast-1.bytepluses.com/api/v3/tts/unidirectional"
+
+
+def get_byteplus_tts() -> dict[str, str]:
+    """Đọc cấu hình BytePlus Speech / Volcengine TTS chính thức (X-Api-Key hoặc AppID + AccessKey)."""
+    rt = _load_runtime()
+    api_key = (rt.get("byteplus_api_key") or os.getenv("BYTEPLUS_API_KEY") or os.getenv("VOLCENGINE_API_KEY") or "").strip()
+    app_id = (rt.get("byteplus_app_id") or os.getenv("BYTEPLUS_APP_ID") or os.getenv("VOLCENGINE_APP_ID") or "").strip()
+    access_key = (
+        rt.get("byteplus_access_key")
+        or os.getenv("BYTEPLUS_ACCESS_KEY")
+        or os.getenv("VOLCENGINE_ACCESS_KEY")
+        or ""
+    ).strip()
+    endpoint = (
+        rt.get("byteplus_tts_url")
+        or os.getenv("BYTEPLUS_TTS_URL")
+        or os.getenv("VOLCENGINE_TTS_URL")
+        or DEFAULT_BYTEPLUS_TTS_URL
+    ).strip()
+    resource_id = (
+        rt.get("byteplus_resource_id")
+        or os.getenv("BYTEPLUS_RESOURCE_ID")
+        or os.getenv("VOLCENGINE_RESOURCE_ID")
+        or ""
+    ).strip()
+    return {
+        "api_key": api_key,
+        "app_id": app_id,
+        "access_key": access_key,
+        "endpoint": endpoint or DEFAULT_BYTEPLUS_TTS_URL,
+        "resource_id": resource_id,
+    }
+
+
+def has_byteplus_tts() -> bool:
+    bp = get_byteplus_tts()
+    return bool(bp["api_key"] or (bp["app_id"] and bp["access_key"]))
+
+
 def get_cookies_path() -> str | None:
     if COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 10:
         return str(COOKIES_FILE)
@@ -220,6 +270,7 @@ def public_settings() -> dict:
     """Thông tin công khai an toàn — tuyệt đối không lộ API key, secret hay cấu hình nhạy cảm cho khách."""
     return {
         "has_gemini_key": bool(get_gemini_key()),
+        "has_byteplus_tts": has_byteplus_tts(),
         "has_cookies": bool(get_cookies_path()),
         "admin_locked": True,
         "site_slug": SITE_SLUG,
@@ -236,6 +287,10 @@ def admin_settings(backend_base: str = "") -> dict:
     active_key = ui_key or env_key
     source = "ui" if ui_key else ("env" if env_key else None)
     masked = f"••••{active_key[-4:]}" if active_key and len(active_key) >= 6 else ("••••" if active_key else None)
+    bp = get_byteplus_tts()
+    bp_secret = bp["api_key"] or bp["access_key"]
+    bp_masked = f"••••{bp_secret[-4:]}" if bp_secret and len(bp_secret) >= 6 else ("••••" if bp_secret else None)
+    bp_mode = "api_key" if bp["api_key"] else ("app_key" if (bp["app_id"] and bp["access_key"]) else None)
     cookies_path = get_cookies_path()
     cookies_lines = 0
     if cookies_path:
@@ -254,6 +309,14 @@ def admin_settings(backend_base: str = "") -> dict:
         "key_source": source,
         "masked_key": masked,
         "model": get_gemini_model(),
+        "byteplus_tts": {
+            "enabled": has_byteplus_tts(),
+            "auth_mode": bp_mode,
+            "masked_key": bp_masked,
+            "app_id": bp["app_id"],
+            "endpoint": bp["endpoint"],
+            "resource_id": bp["resource_id"],
+        },
         "has_cookies": bool(cookies_path),
         "cookies_lines": cookies_lines,
         "has_custom_admin_password": has_custom_admin_password(),

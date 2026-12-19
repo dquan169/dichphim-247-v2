@@ -10,9 +10,9 @@
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;0,800;1,600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <link rel="icon" type="image/png" href="./favicon.png?v=2027v">
-  <link rel="stylesheet" href="./styles.css?v=2027w">
+  <link rel="stylesheet" href="./styles.css?v=2027x">
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" defer></script>
-  <script src="./app.js?v=2027w" defer></script>
+  <script src="./app.js?v=2027x" defer></script>
 </head>
 <body>
   <!-- Lớp hiệu ứng ánh sáng nền & Canvas hoạt hoạ tương tác theo 3 chủ đề (tắt hoàn toàn khi phát phim / toàn màn hình) -->
@@ -629,60 +629,60 @@
         </div>
 
         <div class="field" id="field-ai-voice">
-          <label class="field-label" for="ai-voice">41 Giọng dịch CapCut &amp; AI</label>
+          <label class="field-label" for="ai-voice">41 Giọng CapCut AI (Mã BV &amp; BigTTS)</label>
           <div class="voice-pick-row">
             <div class="select">
               <select id="ai-voice">
-                <optgroup label="Phổ biến &amp; Review Phim (8)">
+                <optgroup label="Giọng BV CapCut Gốc (10)">
+                  <option value="capcut_energetic">CapCut · BV074 · Cô Gái Hoạt Ngôn (BV074_streaming)</option>
+                  <option value="capcut_confident_guy">CapCut · BV075 · Thanh Niên Tự Tin (BV075_streaming)</option>
+                  <option value="capcut_sweet">CapCut · BV421 · Nhỏ Ngọt Ngào (BV421_vivn_streaming)</option>
+                  <option value="capcut_alex_dai_de">CapCut · BV560 · Alex Đại Đế / Anh Dũng (BV560_streaming)</option>
+                  <option value="capcut_chi_mai">CapCut · BV562 · Chí Mai (BV562_streaming)</option>
+                  <option value="capcut_nu_pho_thong">CapCut · vi_female_huong · Giọng Nữ Phổ Thông</option>
+                  <option value="capcut_chibi">CapCut · BV074-DSP · Giọng Bé Chibi (BV074_streaming_dsp)</option>
+                  <option value="capcut_viet_rung">CapCut · BV075-VIB · Việt Méo / Rung (BV075_streaming_vibrato_dsp)</option>
+                  <option value="capcut_kenny_quy">CapCut · BV075-DEMON · Kenny Đại Đế / Quỷ Việt (BV075_streaming_demon_dsp)</option>
+                  <option value="ai_digital">CapCut · BV075-ROBOT · Robot VN (BV075_streaming_robot_dsp)</option>
+                </optgroup>
+                <optgroup label="Review Phim &amp; BigTTS (8)">
+                  <option value="ai_review" selected>CapCut · BV504 · Review Phim Hot (Nam tốc độ, cuốn)</option>
+                  <option value="capcut_review_new">CapCut · BigTTS · Review Phim New (Nữ cuốn, nhịp nhanh)</option>
+                  <option value="capcut_review_2">CapCut · BigTTS · Review Phim 2 (Nữ kể chuyện hồi hộp)</option>
+                  <option value="capcut_review_3">CapCut · BigTTS · Review Phim 3 (Nữ sắc sảo, kịch tính)</option>
+                  <option value="capcut_tieu_thu">CapCut · BigTTS · Review Phim 4 / Tiểu Thư Kiêu Kỳ</option>
                   <option value="capcut_google">CapCut · Chị Google (Huyền thoại TikTok)</option>
-                  <option value="ai_review" selected>CapCut · Review Phim Hot (Nam tốc độ, cuốn)</option>
-                  <option value="capcut_review_new">CapCut · Review Phim New (Nữ cuốn, nhịp nhanh)</option>
-                  <option value="capcut_review_2">CapCut · Review Phim 2 (Nữ kể chuyện hồi hộp)</option>
-                  <option value="capcut_review_3">CapCut · Review Phim 3 (Nữ sắc sảo, kịch tính)</option>
-                  <option value="capcut_energetic">CapCut · Cô Gái Hoạt Ngôn (Nữ trẻ, đối đáp nhanh)</option>
-                  <option value="capcut_confident_guy">CapCut · Thanh Niên Tự Tin (Nam trẻ, năng lượng)</option>
-                  <option value="ai_multilingual">CapCut · AI Đa Vai Siêu Mượt (Tự phân Nam/Nữ)</option>
+                  <option value="ai_multilingual">CapCut · BV074/BV075 · AI Đa Vai Tự Phân Nam/Nữ</option>
+                  <option value="capcut_sunny_idol">CapCut · BigTTS · Sunny Idol (Nữ rạng rỡ, vlog trẻ trung)</option>
                 </optgroup>
-                <optgroup label="Nữ CapCut (9)">
-                  <option value="capcut_sweet">CapCut · Cô Gái Ngọt Ngào (Nữ dịu dàng)</option>
-                  <option value="capcut_nu_pho_thong">CapCut · Giọng Nữ Phổ Thông (Tự nhiên, chuẩn rõ)</option>
-                  <option value="capcut_chi_mai">CapCut · Chí Mai / Ban Mai (Nữ trong trẻo, tươi sáng)</option>
-                  <option value="capcut_nhung_ngot">CapCut · Nhung Ngọt Ngào (Nữ tâm sự, êm ái)</option>
-                  <option value="capcut_fangirl">CapCut · Fangirl Ngọt Ngào (Nữ phấn khích, idol)</option>
-                  <option value="capcut_gai_moi_lon">CapCut · Giọng Gái Mới Lớn (Nữ teen, trong sáng)</option>
-                  <option value="capcut_sunny_idol">CapCut · Sunny Idol (Nữ rạng rỡ, vlog trẻ trung)</option>
-                  <option value="capcut_tieu_thu">CapCut · Tiểu Thư Kiêu Kỳ (Nữ sang chảnh, đanh đá)</option>
-                  <option value="capcut_asmr">CapCut · ASMR Thì Thầm (Nữ êm dịu, chữa lành)</option>
+                <optgroup label="Nữ CapCut · BV &amp; BigTTS (7)">
+                  <option value="capcut_nhung_ngot">CapCut · BigTTS · Ban Mai / Nhung Ngọt Ngào (Êm ái)</option>
+                  <option value="capcut_fangirl">CapCut · BV503 · Fangirl Hoạt Bát (BV503_streaming)</option>
+                  <option value="capcut_gai_moi_lon">CapCut · BigTTS · Giọng Gái Mới Lớn (Nữ teen trong sáng)</option>
+                  <option value="capcut_asmr">CapCut · BV511 · ASMR / Chill Girl (BV511_streaming)</option>
+                  <option value="capcut_ba_ngoai">CapCut · BV138 · Bà Ngoại / Kể Chuyện Cổ Tích (BV138_streaming)</option>
+                  <option value="capcut_ban_tin_1">CapCut · BigTTS · Bản Tin 1 (Nữ biên tập viên thời sự)</option>
+                  <option value="capcut_ban_tin_nu">CapCut · BigTTS · Bản Tin Nữ (Nữ dẫn chương trình)</option>
                 </optgroup>
-                <optgroup label="Nam CapCut (9)">
-                  <option value="capcut_anh_dung">CapCut · Anh Dũng (Nam trầm, mạnh mẽ)</option>
-                  <option value="capcut_nam_tram">CapCut · Giọng Nam Trầm (Kể chuyện, phim tài liệu)</option>
-                  <option value="capcut_warm_guy">CapCut · Chàng Trai Ấm Áp (Nam ngôn tình)</option>
-                  <option value="capcut_funny">CapCut · Thanh Niên Hài Hước (Nam lầy lội)</option>
-                  <option value="capcut_adam_bua">CapCut · Adam Bựa (Nam review cà khịa, hài hước)</option>
-                  <option value="capcut_tong_tai">CapCut · Tổng Tài Lạnh Lùng (Nam bá đạo, ngôn tình)</option>
-                  <option value="capcut_co_trang">CapCut · Cổ Trang Kiếm Hiệp (Nam hào sảng, khí chất)</option>
-                  <option value="capcut_alex_dai_de">CapCut · Alex Đại Đế (Nam uy quyền, hùng tráng)</option>
-                  <option value="capcut_nam_han">CapCut · Soái Ca Phim Hàn (Nam lịch lãm, truyền cảm)</option>
+                <optgroup label="Nam CapCut · BV &amp; BigTTS (9)">
+                  <option value="capcut_anh_dung">CapCut · BV510 · Anh Dũng (BV510_streaming · Nam mạnh mẽ)</option>
+                  <option value="capcut_nam_tram">CapCut · BigTTS · Giọng Nam Trầm (Kể chuyện, tài liệu)</option>
+                  <option value="capcut_warm_guy">CapCut · BV507 · Chàng Trai Ấm Áp (BV507_streaming)</option>
+                  <option value="capcut_funny">CapCut · BV213 · Thanh Niên Hài Hước / Drama (BV213_streaming)</option>
+                  <option value="capcut_adam_bua">CapCut · BV433 · Adam Bựa / Quảng Cáo (BV433_streaming)</option>
+                  <option value="capcut_tong_tai">CapCut · BV452 · Tổng Tài Lạnh Lùng (BV452_streaming)</option>
+                  <option value="capcut_co_trang">CapCut · BV540 · Cổ Trang Kiếm Hiệp (BV540_streaming)</option>
+                  <option value="capcut_nam_han">CapCut · BV072 · Soái Ca Phim Hàn (BV072_streaming)</option>
+                  <option value="capcut_ong_lao">CapCut · BV029 · Ông Lão Kể Chuyện (BV029_streaming)</option>
                 </optgroup>
-                <optgroup label="MC &amp; Bản Tin (5)">
-                  <option value="ai_studio">CapCut · MC Phòng Thu Nữ (Tin tức sắc nét)</option>
-                  <option value="capcut_ban_tin_1">CapCut · Bản Tin 1 (Nữ biên tập viên thời sự)</option>
-                  <option value="capcut_ban_tin_nu">CapCut · Bản Tin Nữ (Nữ dẫn chương trình chuyên nghiệp)</option>
-                  <option value="capcut_nam_ban_tin">CapCut · Nam Bản Tin / MC Tự Tin (Thời sự chuẩn mực)</option>
-                  <option value="capcut_phong_vien">CapCut · Phóng Viên Hiện Trường (Nam nhanh, rõ chữ)</option>
-                </optgroup>
-                <optgroup label="Nhân Vật &amp; Hiệu Ứng (10)">
-                  <option value="capcut_chibi">CapCut · Giọng Bé / Em Bé Dễ Thương (Chibi)</option>
-                  <option value="capcut_cartoon">CapCut · Sóc Chuột / Hoạt Hình (Vui nhộn)</option>
-                  <option value="capcut_mystery">CapCut · Kể Chuyện Đêm Khuya (Trầm ma mị)</option>
-                  <option value="capcut_trailer">CapCut · Phim Điện Ảnh / Trailer (Nam rạp trầm vang)</option>
-                  <option value="capcut_ba_ngoai">CapCut · Bà Ngoại Kể Chuyện (Ấm áp, cổ tích)</option>
-                  <option value="capcut_ong_lao">CapCut · Ông Lão Kể Chuyện (Trầm đục, kinh nghiệm)</option>
-                  <option value="capcut_thien_dinh">CapCut · Thiền Định / Chữa Lành (Trầm ấm, thư thái)</option>
-                  <option value="capcut_viet_rung">CapCut · Việt Rung / Việt Méo (Hiệu ứng rung hài hước)</option>
-                  <option value="capcut_kenny_quy">CapCut · Kenny Đại Đế / Quỷ Việt (Trầm khàn, phản diện)</option>
-                  <option value="ai_digital">CapCut · Robot VN / Kỹ Thuật Số (Sci-Fi)</option>
+                <optgroup label="MC, Bản Tin &amp; Hiệu Ứng (7)">
+                  <option value="ai_studio">CapCut · BV505 · MC Phòng Thu Nữ (BV505_streaming)</option>
+                  <option value="capcut_nam_ban_tin">CapCut · BigTTS · Nam Bản Tin / MC Tự Tin</option>
+                  <option value="capcut_phong_vien">CapCut · BigTTS · Phóng Viên Hiện Trường (Nhanh, rõ chữ)</option>
+                  <option value="capcut_cartoon">CapCut · BV567-DSP · Sóc Chuột / Hoạt Hình (BV567_streaming_dsp)</option>
+                  <option value="capcut_mystery">CapCut · BV567-DEMON · Đêm Khuya Ma Mị (BV567_streaming_demon_dsp)</option>
+                  <option value="capcut_trailer">CapCut · BV568 · Phim Điện Ảnh / Trailer (BV568_streaming)</option>
+                  <option value="capcut_thien_dinh">CapCut · BV531 · Thiền Định / Chữa Lành (BV531_streaming)</option>
                 </optgroup>
               </select>
             </div>
@@ -920,59 +920,59 @@
               </div>
             </div>
             <div class="wvb-slot" id="wslot-ai">
-              <label class="field-label" for="watch-ai-voice">41 Giọng CapCut AI</label>
+              <label class="field-label" for="watch-ai-voice">41 CapCut BV / AI</label>
               <div class="select select-sm">
                 <select id="watch-ai-voice">
-                  <optgroup label="Phổ biến &amp; Review Phim (8)">
-                    <option value="capcut_google">CapCut · Chị Google</option>
-                    <option value="ai_review" selected>CapCut · Review Phim Hot</option>
+                  <optgroup label="Giọng BV CapCut Gốc (10)">
+                    <option value="capcut_energetic">CapCut · BV074 · Cô Gái Hoạt Ngôn</option>
+                    <option value="capcut_confident_guy">CapCut · BV075 · Thanh Niên Tự Tin</option>
+                    <option value="capcut_sweet">CapCut · BV421 · Nhỏ Ngọt Ngào</option>
+                    <option value="capcut_alex_dai_de">CapCut · BV560 · Alex Đại Đế</option>
+                    <option value="capcut_chi_mai">CapCut · BV562 · Chí Mai</option>
+                    <option value="capcut_nu_pho_thong">CapCut · Nữ Phổ Thông (huong)</option>
+                    <option value="capcut_chibi">CapCut · BV074-DSP · Giọng Bé</option>
+                    <option value="capcut_viet_rung">CapCut · BV075-VIB · Việt Méo</option>
+                    <option value="capcut_kenny_quy">CapCut · BV075-DEMON · Quỷ Việt</option>
+                    <option value="ai_digital">CapCut · BV075-ROBOT · Robot VN</option>
+                  </optgroup>
+                  <optgroup label="Review Phim &amp; BigTTS (8)">
+                    <option value="ai_review" selected>CapCut · BV504 · Review Phim Hot</option>
                     <option value="capcut_review_new">CapCut · Review Phim New</option>
                     <option value="capcut_review_2">CapCut · Review Phim 2</option>
                     <option value="capcut_review_3">CapCut · Review Phim 3</option>
-                    <option value="capcut_energetic">CapCut · Cô Gái Hoạt Ngôn</option>
-                    <option value="capcut_confident_guy">CapCut · Thanh Niên Tự Tin</option>
-                    <option value="ai_multilingual">CapCut · AI Đa Vai Siêu Mượt</option>
-                  </optgroup>
-                  <optgroup label="Nữ CapCut (9)">
-                    <option value="capcut_sweet">CapCut · Cô Gái Ngọt Ngào</option>
-                    <option value="capcut_nu_pho_thong">CapCut · Giọng Nữ Phổ Thông</option>
-                    <option value="capcut_chi_mai">CapCut · Chí Mai / Ban Mai</option>
-                    <option value="capcut_nhung_ngot">CapCut · Nhung Ngọt Ngào</option>
-                    <option value="capcut_fangirl">CapCut · Fangirl Ngọt Ngào</option>
-                    <option value="capcut_gai_moi_lon">CapCut · Giọng Gái Mới Lớn</option>
+                    <option value="capcut_tieu_thu">CapCut · Review Phim 4</option>
+                    <option value="capcut_google">CapCut · Chị Google</option>
+                    <option value="ai_multilingual">CapCut · BV074/075 · Đa Vai</option>
                     <option value="capcut_sunny_idol">CapCut · Sunny Idol</option>
-                    <option value="capcut_tieu_thu">CapCut · Tiểu Thư Kiêu Kỳ</option>
-                    <option value="capcut_asmr">CapCut · ASMR Thì Thầm</option>
                   </optgroup>
-                  <optgroup label="Nam CapCut (9)">
-                    <option value="capcut_anh_dung">CapCut · Anh Dũng</option>
-                    <option value="capcut_nam_tram">CapCut · Giọng Nam Trầm</option>
-                    <option value="capcut_warm_guy">CapCut · Chàng Trai Ấm Áp</option>
-                    <option value="capcut_funny">CapCut · Thanh Niên Hài Hước</option>
-                    <option value="capcut_adam_bua">CapCut · Adam Bựa</option>
-                    <option value="capcut_tong_tai">CapCut · Tổng Tài Lạnh Lùng</option>
-                    <option value="capcut_co_trang">CapCut · Cổ Trang Kiếm Hiệp</option>
-                    <option value="capcut_alex_dai_de">CapCut · Alex Đại Đế</option>
-                    <option value="capcut_nam_han">CapCut · Soái Ca Phim Hàn</option>
-                  </optgroup>
-                  <optgroup label="MC &amp; Bản Tin (5)">
-                    <option value="ai_studio">CapCut · MC Phòng Thu Nữ</option>
+                  <optgroup label="Nữ CapCut · BV &amp; BigTTS (7)">
+                    <option value="capcut_nhung_ngot">CapCut · Ban Mai / Nhung Ngọt</option>
+                    <option value="capcut_fangirl">CapCut · BV503 · Fangirl</option>
+                    <option value="capcut_gai_moi_lon">CapCut · Gái Mới Lớn</option>
+                    <option value="capcut_asmr">CapCut · BV511 · ASMR Chill</option>
+                    <option value="capcut_ba_ngoai">CapCut · BV138 · Kể Chuyện</option>
                     <option value="capcut_ban_tin_1">CapCut · Bản Tin 1</option>
                     <option value="capcut_ban_tin_nu">CapCut · Bản Tin Nữ</option>
+                  </optgroup>
+                  <optgroup label="Nam CapCut · BV &amp; BigTTS (9)">
+                    <option value="capcut_anh_dung">CapCut · BV510 · Anh Dũng</option>
+                    <option value="capcut_nam_tram">CapCut · Giọng Nam Trầm</option>
+                    <option value="capcut_warm_guy">CapCut · BV507 · Chàng Trai Ấm Áp</option>
+                    <option value="capcut_funny">CapCut · BV213 · Hài Hước</option>
+                    <option value="capcut_adam_bua">CapCut · BV433 · Adam Bựa</option>
+                    <option value="capcut_tong_tai">CapCut · BV452 · Tổng Tài</option>
+                    <option value="capcut_co_trang">CapCut · BV540 · Cổ Trang</option>
+                    <option value="capcut_nam_han">CapCut · BV072 · Soái Ca</option>
+                    <option value="capcut_ong_lao">CapCut · BV029 · Ông Lão</option>
+                  </optgroup>
+                  <optgroup label="MC, Bản Tin &amp; Hiệu Ứng (7)">
+                    <option value="ai_studio">CapCut · BV505 · MC Phòng Thu</option>
                     <option value="capcut_nam_ban_tin">CapCut · Nam Bản Tin</option>
                     <option value="capcut_phong_vien">CapCut · Phóng Viên</option>
-                  </optgroup>
-                  <optgroup label="Nhân Vật &amp; Hiệu Ứng (10)">
-                    <option value="capcut_chibi">CapCut · Em Bé Dễ Thương</option>
-                    <option value="capcut_cartoon">CapCut · Sóc Chuột Hoạt Hình</option>
-                    <option value="capcut_mystery">CapCut · Đêm Khuya Ma Mị</option>
-                    <option value="capcut_trailer">CapCut · Trailer Điện Ảnh</option>
-                    <option value="capcut_ba_ngoai">CapCut · Bà Ngoại Kể Chuyện</option>
-                    <option value="capcut_ong_lao">CapCut · Ông Lão Kể Chuyện</option>
-                    <option value="capcut_thien_dinh">CapCut · Thiền Định Chữa Lành</option>
-                    <option value="capcut_viet_rung">CapCut · Việt Rung / Méo</option>
-                    <option value="capcut_kenny_quy">CapCut · Quỷ Việt / Kenny</option>
-                    <option value="ai_digital">CapCut · Robot VN</option>
+                    <option value="capcut_cartoon">CapCut · BV567-DSP · Hoạt Hình</option>
+                    <option value="capcut_mystery">CapCut · BV567-DEMON · Ma Mị</option>
+                    <option value="capcut_trailer">CapCut · BV568 · Trailer Điện Ảnh</option>
+                    <option value="capcut_thien_dinh">CapCut · BV531 · Thiền Định</option>
                   </optgroup>
                 </select>
               </div>
@@ -1239,6 +1239,29 @@
                 <option value="gemini-3.5-flash">gemini-3.5-flash (Dịch phim nhiều nhân vật chuyên sâu)</option>
               </select>
             </div>
+          </div>
+
+          <div class="admin-section-title">BytePlus Speech / CapCut BV TTS Chính Thức (Tuỳ chọn)</div>
+
+          <div class="field">
+            <div class="field-row">
+              <label class="field-label" for="cfg-bp-key">BytePlus API Key (X-Api-Key · Khuyên dùng)</label>
+              <span class="status-tag" id="cfg-bp-badge">Đang dùng mô phỏng miễn phí</span>
+            </div>
+            <input class="text-input" type="password" id="cfg-bp-key" autocomplete="off"
+                   placeholder="Nhập X-Api-Key từ BytePlus Speech Console (để trống nếu giữ nguyên)">
+            <input class="text-input" type="text" id="cfg-bp-appid" autocomplete="off"
+                   placeholder="Hoặc App ID (X-Api-App-Id · tương thích bản cũ)">
+            <input class="text-input" type="password" id="cfg-bp-access" autocomplete="off"
+                   placeholder="Hoặc Access Token (X-Api-Access-Key · để trống nếu giữ nguyên)">
+            <input class="text-input" type="url" id="cfg-bp-endpoint" autocomplete="off"
+                   placeholder="Endpoint (mặc định: https://voice.ap-southeast-1.bytepluses.com/api/v3/tts/unidirectional)">
+            <input class="text-input" type="text" id="cfg-bp-resource" autocomplete="off"
+                   placeholder="Resource ID tuỳ chọn (mặc định tự chọn seed-tts-1.0 / seed-tts-2.0)">
+            <div class="cookie-tools">
+              <button type="button" class="btn btn-ghost btn-sm" id="clear-bp-btn">Xoá khoá BytePlus</button>
+            </div>
+            <small class="help-text">Khi gắn khoá BytePlus/Volcengine chính thức, các giọng <b>BV074, BV075, BV421, BV560, BV562 &amp; BigTTS</b> sẽ phát giọng gốc ByteDance 100%; nếu bỏ trống hệ thống tự chạy miễn phí qua Edge Neural + FX.</small>
           </div>
 
           <div class="admin-section-title">Kích hoạt Đăng nhập Google &amp; Facebook</div>

@@ -65,6 +65,7 @@
 
   let apiBase = "";
   let backendOnline = false;
+  let byteplusTtsReady = false;
   let maxUploadMb = 500;
   let uploadInFlight = false;
   let healthRetryTimer = null;
@@ -166,6 +167,9 @@
     adminSaveMsg: $("#admin-save-msg"),
     cfgForm: $("#config-form"), cancelCfg: $("#cancel-config-btn"), saveCfg: $("#save-config-btn"),
     cfgKey: $("#cfg-gemini-key"), cfgModel: $("#cfg-gemini-model"), cfgKeyBadge: $("#cfg-key-badge"),
+    cfgBpBadge: $("#cfg-bp-badge"), cfgBpKey: $("#cfg-bp-key"), cfgBpAppId: $("#cfg-bp-appid"),
+    cfgBpAccess: $("#cfg-bp-access"), cfgBpEndpoint: $("#cfg-bp-endpoint"), cfgBpResource: $("#cfg-bp-resource"),
+    clearBpBtn: $("#clear-bp-btn"),
     cfgGoogleId: $("#cfg-google-id"), cfgGoogleSecret: $("#cfg-google-secret"),
     cfgGoogleBadge: $("#cfg-google-badge"), cfgGoogleRedirect: $("#cfg-google-redirect"),
     cfgFbId: $("#cfg-fb-id"), cfgFbSecret: $("#cfg-fb-secret"),
@@ -2142,6 +2146,10 @@
     const raw = sel?.options?.[sel.selectedIndex]?.textContent?.trim() || "";
     if (!raw) return "";
     const parts = raw.split("·").map((s) => s.trim()).filter(Boolean);
+    if (parts.length >= 3 && /^(CapCut|AI)$/i.test(parts[0])) {
+      const cleanName = parts[2].replace(/\s*\([^)]*\)\s*$/, "").trim();
+      return `${parts[0]} · ${parts[1]} · ${cleanName}`;
+    }
     if (parts.length >= 2 && /^(CapCut|AI)$/i.test(parts[0])) {
       return `${parts[0]} · ${parts[1].replace(/\s*\([^)]*\)\s*$/, "").trim()}`;
     }
@@ -2261,8 +2269,9 @@
       const mName = selectedOptionText(el.maleVoice);
       const aiName = selectedOptionText(el.aiVoice);
       const styleNames = { natural: "khớp khẩu hình lời gốc", cinema: "phong cách phim rạp trầm ấm", lively: "nhịp sôi động / anime" };
+      const bpModeNote = byteplusTtsReady ? " · BytePlus BV gốc" : " · mô phỏng miễn phí";
       const pairTxt = isAi
-        ? `Thuyết minh ${aiName.startsWith("CapCut") ? aiName : `Tiếng AI (${aiName})`}`
+        ? `Thuyết minh ${aiName.startsWith("CapCut") ? aiName : `Tiếng AI (${aiName})`}${bpModeNote}`
         : !isVi
           ? `Thuyết minh ${LANGS[settings.target_lang] || settings.target_lang}`
           : settings.voice === "auto"
@@ -2585,6 +2594,7 @@
         if (el.uploadMaxMb) el.uploadMaxMb.textContent = String(maxUploadMb);
       }
       const hasGemini = Boolean(h.gemini || (h.settings && h.settings.has_gemini_key));
+      byteplusTtsReady = Boolean(h.byteplus_tts || h.settings?.has_byteplus_tts || h.voices?.byteplus_tts);
 
       el.sys.innerHTML = "";
       if (hasGemini) {
@@ -2601,6 +2611,9 @@
           ? "STFT siêu tốc · tách giọng nói, giữ 100% âm thanh nền"
           : "Giảm nhỏ tiếng gốc";
       el.sys.append(chipEl(hasSep ? "on" : "off", "Tách giọng AI", sepLabel));
+      if (byteplusTtsReady) {
+        el.sys.append(chipEl("on", "BytePlus BV", "API BytePlus Speech chính thức đang kích hoạt cho các giọng BV & BigTTS"));
+      }
 
       if (!hasGemini && !h.whisper) {
         showNotice("<span>Máy chủ AI đang bảo trì ngắn hạn. Vui lòng thử lại sau ít phút.</span>");
@@ -2668,6 +2681,19 @@
       el.cfgKeyBadge.textContent = "Chưa gắn key";
       el.cfgKeyBadge.classList.remove("active");
     }
+    const bp = pub.byteplus_tts || {};
+    if (el.cfgBpBadge) {
+      el.cfgBpBadge.textContent = bp.enabled
+        ? `Đã kích hoạt BytePlus BV (${bp.masked_key || "••••"})`
+        : "Đang dùng mô phỏng miễn phí";
+      el.cfgBpBadge.classList.toggle("active", Boolean(bp.enabled));
+    }
+    if (el.cfgBpKey) el.cfgBpKey.value = "";
+    if (el.cfgBpAppId) el.cfgBpAppId.value = bp.app_id || "";
+    if (el.cfgBpAccess) el.cfgBpAccess.value = "";
+    if (el.cfgBpEndpoint) el.cfgBpEndpoint.value = bp.endpoint || "";
+    if (el.cfgBpResource) el.cfgBpResource.value = bp.resource_id || "";
+
     if (pub.has_cookies) {
       el.cfgCookiesBadge.textContent = `Đã nạp (${pub.cookies_lines} dòng)`;
       el.cfgCookiesBadge.classList.add("active");
@@ -2700,6 +2726,8 @@
   async function openConfigModal() {
     el.cfgKey.value = "";
     el.cfgCookiesText.value = "";
+    if (el.cfgBpKey) el.cfgBpKey.value = "";
+    if (el.cfgBpAccess) el.cfgBpAccess.value = "";
     if (el.cfgNewAdminPw) el.cfgNewAdminPw.value = "";
     if (el.adminPwInput) el.adminPwInput.value = "";
     setAdminModalUnlocked(false);
@@ -2796,6 +2824,21 @@
     }
   });
 
+  el.clearBpBtn?.addEventListener("click", async () => {
+    try {
+      await postAdminSettings({
+        byteplus_api_key: "",
+        byteplus_app_id: "",
+        byteplus_access_key: "",
+        byteplus_tts_url: "",
+        byteplus_resource_id: "",
+      });
+      showAdminMsg(el.adminSaveMsg, "Đã xoá khoá BytePlus (quay về chế độ mô phỏng Edge Neural + FX miễn phí).", true);
+    } catch (err) {
+      showAdminMsg(el.adminSaveMsg, err.message, false);
+    }
+  });
+
   el.clearCookiesBtn.addEventListener("click", async () => {
     el.cfgCookiesText.value = "";
     try {
@@ -2814,6 +2857,11 @@
       const payload = { gemini_model: el.cfgModel.value };
       const newKey = el.cfgKey.value.trim();
       const newCookies = el.cfgCookiesText.value.trim();
+      const bpKey = el.cfgBpKey ? el.cfgBpKey.value.trim() : "";
+      const bpAppId = el.cfgBpAppId ? el.cfgBpAppId.value.trim() : "";
+      const bpAccess = el.cfgBpAccess ? el.cfgBpAccess.value.trim() : "";
+      const bpEndpoint = el.cfgBpEndpoint ? el.cfgBpEndpoint.value.trim() : "";
+      const bpResource = el.cfgBpResource ? el.cfgBpResource.value.trim() : "";
       const gId = el.cfgGoogleId ? el.cfgGoogleId.value.trim() : "";
       const gSec = el.cfgGoogleSecret ? el.cfgGoogleSecret.value.trim() : "";
       const fId = el.cfgFbId ? el.cfgFbId.value.trim() : "";
@@ -2822,6 +2870,11 @@
 
       if (newKey) payload.gemini_api_key = newKey;
       if (newCookies) payload.cookies_text = newCookies;
+      if (bpKey) payload.byteplus_api_key = bpKey;
+      if (el.cfgBpAppId) payload.byteplus_app_id = bpAppId;
+      if (bpAccess) payload.byteplus_access_key = bpAccess;
+      if (el.cfgBpEndpoint) payload.byteplus_tts_url = bpEndpoint;
+      if (el.cfgBpResource) payload.byteplus_resource_id = bpResource;
       if (el.cfgGoogleId) payload.google_client_id = gId;
       if (gSec) payload.google_client_secret = gSec;
       if (el.cfgFbId) payload.facebook_app_id = fId;
@@ -2831,6 +2884,8 @@
       await postAdminSettings(payload);
       el.cfgKey.value = "";
       el.cfgCookiesText.value = "";
+      if (el.cfgBpKey) el.cfgBpKey.value = "";
+      if (el.cfgBpAccess) el.cfgBpAccess.value = "";
       if (el.cfgGoogleSecret) el.cfgGoogleSecret.value = "";
       if (el.cfgFbSecret) el.cfgFbSecret.value = "";
       if (el.cfgNewAdminPw) el.cfgNewAdminPw.value = "";

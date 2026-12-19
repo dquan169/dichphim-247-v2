@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import time
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 import uuid
 
 import httpx
@@ -107,6 +107,11 @@ class UpdateSettings(BaseModel):
     google_client_secret: str | None = None
     facebook_app_id: str | None = None
     facebook_app_secret: str | None = None
+    byteplus_api_key: str | None = None
+    byteplus_app_id: str | None = None
+    byteplus_access_key: str | None = None
+    byteplus_tts_url: str | None = None
+    byteplus_resource_id: str | None = None
     new_admin_password: str | None = None
 
 
@@ -199,6 +204,7 @@ async def health():
     pub = config.public_settings()
     return {
         "gemini": pub["has_gemini_key"],
+        "byteplus_tts": pub["has_byteplus_tts"],
         "whisper": translator.whisper_available(),
         "demucs": separation.available(),
         "vocal_separation": True,
@@ -265,6 +271,22 @@ async def get_admin_settings(
     return config.admin_settings(_backend_base_url(request))
 
 
+_BYTEPLUS_ALLOWED_SUFFIXES = (".bytepluses.com", ".bytedance.com", ".volces.com", ".volcengine.com")
+
+
+def _validate_byteplus_url(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    val = raw.strip()
+    if not val:
+        return ""
+    parsed = urlparse(val)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not any(host == s.lstrip(".") or host.endswith(s) for s in _BYTEPLUS_ALLOWED_SUFFIXES):
+        raise ValueError("Endpoint BytePlus/Volcengine TTS phải dùng HTTPS thuộc tên miền chính thức (*.bytepluses.com, *.bytedance.com, *.volces.com, *.volcengine.com).")
+    return val
+
+
 @app.post("/api/admin/settings")
 @app.post("/api/settings")
 async def update_admin_settings(
@@ -274,6 +296,7 @@ async def update_admin_settings(
 ):
     _require_admin(x_admin_token)
     try:
+        bp_url = _validate_byteplus_url(body.byteplus_tts_url)
         config.save_runtime(
             gemini_api_key=body.gemini_api_key,
             gemini_model=body.gemini_model,
@@ -282,11 +305,17 @@ async def update_admin_settings(
             google_client_secret=body.google_client_secret,
             facebook_app_id=body.facebook_app_id,
             facebook_app_secret=body.facebook_app_secret,
+            byteplus_api_key=body.byteplus_api_key,
+            byteplus_app_id=body.byteplus_app_id,
+            byteplus_access_key=body.byteplus_access_key,
+            byteplus_tts_url=bp_url,
+            byteplus_resource_id=body.byteplus_resource_id,
             new_admin_password=body.new_admin_password,
         )
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     translator.reset_cooldown()
+    tts.reset_byteplus_state()
     return config.admin_settings(_backend_base_url(request))
 
 

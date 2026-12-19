@@ -716,6 +716,11 @@ class Job:
                 opts_snapshot.male_voice,
                 opts_snapshot.ai_voice,
             )
+            bv_speaker = tts.pick_bv_speaker(
+                opts_snapshot.voice,
+                opts_snapshot.ai_voice,
+                ln.get("gender", "unknown"),
+            )
             pitch_hz = tts.compute_pitch_hz(
                 ln.get("gender", "unknown"),
                 float(ln.get("f0", 0.0)),
@@ -735,6 +740,7 @@ class Job:
                     dub_speed=opts_snapshot.dub_speed,
                     tone=ln.get("tone", "normal"),
                     ai_fx=ai_fx,
+                    bv_speaker=bv_speaker,
                 )
                 return k, pcm
             except Exception as exc:

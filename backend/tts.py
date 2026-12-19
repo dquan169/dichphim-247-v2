@@ -1,24 +1,53 @@
-"""Lồng tiếng bằng Microsoft Edge Neural TTS, Google Translate TTS (Chị Google) & xử lý âm sắc chuẩn phòng thu:
-54 giọng thuyết minh gồm bộ 41 giọng dịch CapCut AI / TikTok chuẩn cùng 6 giọng Nữ và 7 giọng Nam đa ngôn ngữ.
+"""Lồng tiếng bằng BytePlus Speech / Volcengine TTS chính thức (giọng BV gốc CapCut),
+Microsoft Edge Neural TTS, Google Translate TTS (Chị Google) & xử lý âm sắc chuẩn phòng thu:
+54 giọng thuyết minh gồm bộ 41 giọng dịch CapCut AI (đầy đủ mã BV & BigTTS) cùng 6 giọng Nữ và 7 giọng Nam.
 """
 import asyncio
+import base64
+import json
 import logging
 import math
 import re
+import time
+import uuid
 
 import edge_tts
 import httpx
 import numpy as np
 
-from . import media
+from . import config, media
 
 log = logging.getLogger("dichphim.tts")
 SR = media.SR
 
-# Cho phép 8 kết nối WebSocket song song tới Bing TTS để lồng tiếng & đổi giọng trực tiếp siêu tốc
+# Cho phép 8 kết nối WebSocket song song tới Bing TTS & HTTP keep-alive tới BytePlus TTS
 _WS_SEM = asyncio.Semaphore(8)
+_BP_SEM = asyncio.Semaphore(6)
+_BP_CLIENT: httpx.AsyncClient | None = None
+_BP_SPEAKER_COOLDOWN: dict[str, float] = {}
+_BP_AUTH_COOLDOWN_UNTIL: float = 0.0
 _PREVIEW_CACHE: dict[tuple[str, str, float], bytes] = {}
 GTTS_MARKER = "__gtts__"
+_BP_FIXED_APP_KEY = "aGjiRDfUWi"
+
+_BP_LANG_MAP = {
+    "vi": "vi", "en": "en", "zh": "zh-cn", "ja": "ja", "ko": "ko",
+    "th": "th", "id": "id", "fr": "fr", "es": "es",
+}
+_BP_EMOTION_MAP = {
+    "angry": "angry",
+    "sad": "sad",
+    "excited": "happy",
+    "calm": "calm",
+}
+
+
+def reset_byteplus_state() -> None:
+    """Xoá bộ đệm nghe thử & cooldown BytePlus khi chủ web vừa cập nhật cấu hình API."""
+    global _BP_AUTH_COOLDOWN_UNTIL
+    _BP_AUTH_COOLDOWN_UNTIL = 0.0
+    _BP_SPEAKER_COOLDOWN.clear()
+    _PREVIEW_CACHE.clear()
 
 VOICES = {
     "vi": {"female": "vi-VN-HoaiMyNeural", "male": "vi-VN-NamMinhNeural"},
@@ -114,258 +143,299 @@ VOICE_PRESETS: dict[str, dict] = {
         "label": "Hyunsu · Nam phim Hàn mượt mà",
         "short_label": "Hyunsu · Phim Hàn",
     },
-    # ==================== BỘ 41 GIỌNG DỊCH CAPCUT AI & TIKTOK ====================
-    # --- Nhóm 1: Phổ biến & Review Phim (8 giọng) ---
+    # ==================== BỘ 41 GIỌNG DỊCH CAPCUT AI (ĐẦY ĐỦ MÃ BV & BIGTTS) ====================
+    # --- Nhóm 1: Giọng BV CapCut Gốc & Phổ Biến (10 giọng) ---
+    "capcut_energetic": {
+        "id": "capcut_energetic", "gender": "ai", "group": "Giọng BV CapCut Gốc",
+        "bv_code": "BV074_streaming", "bv_tag": "BV074",
+        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 6, "base_rate": 10, "ai_fx": "bright",
+        "label": "CapCut · BV074 · Cô Gái Hoạt Ngôn (BV074_streaming)",
+        "short_label": "CapCut · BV074 · Cô Gái Hoạt Ngôn",
+    },
+    "capcut_confident_guy": {
+        "id": "capcut_confident_guy", "gender": "ai", "group": "Giọng BV CapCut Gốc",
+        "bv_code": "BV075_streaming", "bv_tag": "BV075",
+        "voice": "vi-VN-NamMinhNeural", "base_pitch": 3, "base_rate": 7, "ai_fx": "crisp",
+        "label": "CapCut · BV075 · Thanh Niên Tự Tin (BV075_streaming)",
+        "short_label": "CapCut · BV075 · Thanh Niên Tự Tin",
+    },
+    "capcut_sweet": {
+        "id": "capcut_sweet", "gender": "ai", "group": "Giọng BV CapCut Gốc",
+        "bv_code": "BV421_vivn_streaming", "bv_tag": "BV421",
+        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 3, "base_rate": -2, "ai_fx": "sweet",
+        "label": "CapCut · BV421 · Nhỏ Ngọt Ngào (BV421_vivn_streaming)",
+        "short_label": "CapCut · BV421 · Nhỏ Ngọt Ngào",
+    },
+    "capcut_alex_dai_de": {
+        "id": "capcut_alex_dai_de", "gender": "ai", "group": "Giọng BV CapCut Gốc",
+        "bv_code": "BV560_streaming", "bv_tag": "BV560",
+        "voice": "en-AU-WilliamMultilingualNeural", "base_pitch": -5, "base_rate": -2, "ai_fx": "trailer",
+        "label": "CapCut · BV560 · Alex Đại Đế / Anh Dũng (BV560_streaming)",
+        "short_label": "CapCut · BV560 · Alex Đại Đế",
+    },
+    "capcut_chi_mai": {
+        "id": "capcut_chi_mai", "gender": "ai", "group": "Giọng BV CapCut Gốc",
+        "bv_code": "BV562_streaming", "bv_tag": "BV562",
+        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 4, "base_rate": 4, "ai_fx": "bright",
+        "label": "CapCut · BV562 · Chí Mai (BV562_streaming)",
+        "short_label": "CapCut · BV562 · Chí Mai",
+    },
+    "capcut_nu_pho_thong": {
+        "id": "capcut_nu_pho_thong", "gender": "ai", "group": "Giọng BV CapCut Gốc",
+        "bv_code": "vi_female_huong", "bv_tag": "vi_huong",
+        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 0, "base_rate": 2, "ai_fx": "crisp",
+        "label": "CapCut · vi_female_huong · Giọng Nữ Phổ Thông",
+        "short_label": "CapCut · Nữ Phổ Thông (huong)",
+    },
+    "capcut_chibi": {
+        "id": "capcut_chibi", "gender": "ai", "group": "Giọng BV CapCut Gốc",
+        "bv_code": "BV074_streaming_dsp", "bv_tag": "BV074-DSP",
+        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 8, "base_rate": 4, "ai_fx": "chibi",
+        "label": "CapCut · BV074-DSP · Giọng Bé Chibi (BV074_streaming_dsp)",
+        "short_label": "CapCut · BV074-DSP · Giọng Bé",
+    },
+    "capcut_viet_rung": {
+        "id": "capcut_viet_rung", "gender": "ai", "group": "Giọng BV CapCut Gốc",
+        "bv_code": "BV075_streaming_vibrato_dsp", "bv_tag": "BV075-VIB",
+        "voice": "vi-VN-NamMinhNeural", "base_pitch": 4, "base_rate": 6, "ai_fx": "vibrato",
+        "label": "CapCut · BV075-VIB · Việt Méo / Rung (BV075_streaming_vibrato_dsp)",
+        "short_label": "CapCut · BV075-VIB · Việt Méo",
+    },
+    "capcut_kenny_quy": {
+        "id": "capcut_kenny_quy", "gender": "ai", "group": "Giọng BV CapCut Gốc",
+        "bv_code": "BV075_streaming_demon_dsp", "bv_tag": "BV075-DEMON",
+        "voice": "vi-VN-NamMinhNeural", "base_pitch": -8, "base_rate": -6, "ai_fx": "demon",
+        "label": "CapCut · BV075-DEMON · Kenny Đại Đế / Quỷ Việt (BV075_streaming_demon_dsp)",
+        "short_label": "CapCut · BV075-DEMON · Quỷ Việt",
+    },
+    "ai_digital": {
+        "id": "ai_digital", "gender": "ai", "group": "Giọng BV CapCut Gốc",
+        "bv_code": "BV075_streaming_robot_dsp", "bv_tag": "BV075-ROBOT",
+        "voice": "vi-VN-NamMinhNeural", "base_pitch": -2, "base_rate": 6, "ai_fx": "robot",
+        "label": "CapCut · BV075-ROBOT · Robot VN (BV075_streaming_robot_dsp)",
+        "short_label": "CapCut · BV075-ROBOT · Robot VN",
+    },
+    # --- Nhóm 2: Review Phim & BigTTS CapCut (8 giọng) ---
+    "ai_review": {
+        "id": "ai_review", "gender": "ai", "group": "Review Phim & BigTTS",
+        "bv_code": "BV504_streaming", "bv_tag": "BV504",
+        "voice": "vi-VN-NamMinhNeural", "base_pitch": 2, "base_rate": 11, "ai_fx": "review",
+        "label": "CapCut · BV504 · Review Phim Hot (Nam tốc độ, cuốn)",
+        "short_label": "CapCut · BV504 · Review Phim Hot",
+    },
+    "capcut_review_new": {
+        "id": "capcut_review_new", "gender": "ai", "group": "Review Phim & BigTTS",
+        "bv_code": "multi_female_richgirl_uranus_bigtts", "bv_tag": "BigTTS",
+        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 2, "base_rate": 12, "ai_fx": "review_fast",
+        "label": "CapCut · BigTTS · Review Phim New (Nữ cuốn, nhịp nhanh)",
+        "short_label": "CapCut · Review Phim New",
+    },
+    "capcut_review_2": {
+        "id": "capcut_review_2", "gender": "ai", "group": "Review Phim & BigTTS",
+        "bv_code": "multi_female_xyf04auto_uranus_bigtts", "bv_tag": "BigTTS",
+        "voice": "en-US-AvaMultilingualNeural", "base_pitch": 0, "base_rate": 8, "ai_fx": "review",
+        "label": "CapCut · BigTTS · Review Phim 2 (Nữ kể chuyện hồi hộp)",
+        "short_label": "CapCut · Review Phim 2",
+    },
+    "capcut_review_3": {
+        "id": "capcut_review_3", "gender": "ai", "group": "Review Phim & BigTTS",
+        "bv_code": "multi_female_daqi_uranus_bigtts", "bv_tag": "BigTTS",
+        "voice": "en-US-EmmaMultilingualNeural", "base_pitch": 3, "base_rate": 10, "ai_fx": "review_fast",
+        "label": "CapCut · BigTTS · Review Phim 3 (Nữ sắc sảo, kịch tính)",
+        "short_label": "CapCut · Review Phim 3",
+    },
+    "capcut_tieu_thu": {
+        "id": "capcut_tieu_thu", "gender": "ai", "group": "Review Phim & BigTTS",
+        "bv_code": "multi_female_stokie_uranus_bigtts", "bv_tag": "BigTTS",
+        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 5, "base_rate": 6, "ai_fx": "sarcastic",
+        "label": "CapCut · BigTTS · Review Phim 4 / Tiểu Thư Kiêu Kỳ",
+        "short_label": "CapCut · Review Phim 4",
+    },
     "capcut_google": {
-        "id": "capcut_google", "gender": "ai", "group": "Phổ biến & Review Phim",
+        "id": "capcut_google", "gender": "ai", "group": "Review Phim & BigTTS",
+        "bv_code": None, "bv_tag": "gTTS",
         "voice": GTTS_MARKER, "base_pitch": 0, "base_rate": 0, "ai_fx": "gtts",
         "label": "CapCut · Chị Google (Huyền thoại TikTok)",
         "short_label": "CapCut · Chị Google",
     },
-    "ai_review": {
-        "id": "ai_review", "gender": "ai", "group": "Phổ biến & Review Phim",
-        "voice": "vi-VN-NamMinhNeural", "base_pitch": 2, "base_rate": 11, "ai_fx": "review",
-        "label": "CapCut · Review Phim Hot (Nam tốc độ, cuốn)",
-        "short_label": "CapCut · Review Phim Hot",
-    },
-    "capcut_review_new": {
-        "id": "capcut_review_new", "gender": "ai", "group": "Phổ biến & Review Phim",
-        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 2, "base_rate": 12, "ai_fx": "review_fast",
-        "label": "CapCut · Review Phim New (Nữ cuốn, nhịp nhanh)",
-        "short_label": "CapCut · Review Phim New",
-    },
-    "capcut_review_2": {
-        "id": "capcut_review_2", "gender": "ai", "group": "Phổ biến & Review Phim",
-        "voice": "en-US-AvaMultilingualNeural", "base_pitch": 0, "base_rate": 8, "ai_fx": "review",
-        "label": "CapCut · Review Phim 2 (Nữ kể chuyện hồi hộp)",
-        "short_label": "CapCut · Review Phim 2",
-    },
-    "capcut_review_3": {
-        "id": "capcut_review_3", "gender": "ai", "group": "Phổ biến & Review Phim",
-        "voice": "en-US-EmmaMultilingualNeural", "base_pitch": 3, "base_rate": 10, "ai_fx": "review_fast",
-        "label": "CapCut · Review Phim 3 (Nữ sắc sảo, kịch tính)",
-        "short_label": "CapCut · Review Phim 3",
-    },
-    "capcut_energetic": {
-        "id": "capcut_energetic", "gender": "ai", "group": "Phổ biến & Review Phim",
-        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 6, "base_rate": 10, "ai_fx": "bright",
-        "label": "CapCut · Cô Gái Hoạt Ngôn (Nữ trẻ, đối đáp nhanh)",
-        "short_label": "CapCut · Cô Gái Hoạt Ngôn",
-    },
-    "capcut_confident_guy": {
-        "id": "capcut_confident_guy", "gender": "ai", "group": "Phổ biến & Review Phim",
-        "voice": "vi-VN-NamMinhNeural", "base_pitch": 3, "base_rate": 7, "ai_fx": "crisp",
-        "label": "CapCut · Thanh Niên Tự Tin (Nam trẻ, năng lượng)",
-        "short_label": "CapCut · Thanh Niên Tự Tin",
-    },
     "ai_multilingual": {
-        "id": "ai_multilingual", "gender": "ai", "group": "Phổ biến & Review Phim",
+        "id": "ai_multilingual", "gender": "ai", "group": "Review Phim & BigTTS",
+        "bv_code": "BV075_streaming", "bv_code_female": "BV074_streaming", "bv_tag": "BV074/075",
         "voice": "en-US-AndrewMultilingualNeural", "voice_female": "en-US-AvaMultilingualNeural",
         "base_pitch": 0, "base_rate": 2, "ai_fx": "crisp",
-        "label": "CapCut · AI Đa Vai Siêu Mượt (Tự phân Nam/Nữ)",
-        "short_label": "CapCut · AI Đa Vai Siêu Mượt",
-    },
-    # --- Nhóm 2: Nữ CapCut (9 giọng) ---
-    "capcut_sweet": {
-        "id": "capcut_sweet", "gender": "ai", "group": "Nữ CapCut",
-        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 3, "base_rate": -2, "ai_fx": "sweet",
-        "label": "CapCut · Cô Gái Ngọt Ngào (Nữ dịu dàng)",
-        "short_label": "CapCut · Cô Gái Ngọt Ngào",
-    },
-    "capcut_nu_pho_thong": {
-        "id": "capcut_nu_pho_thong", "gender": "ai", "group": "Nữ CapCut",
-        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 0, "base_rate": 2, "ai_fx": "crisp",
-        "label": "CapCut · Giọng Nữ Phổ Thông (Tự nhiên, chuẩn rõ)",
-        "short_label": "CapCut · Giọng Nữ Phổ Thông",
-    },
-    "capcut_chi_mai": {
-        "id": "capcut_chi_mai", "gender": "ai", "group": "Nữ CapCut",
-        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 4, "base_rate": 4, "ai_fx": "bright",
-        "label": "CapCut · Chí Mai / Ban Mai (Nữ trong trẻo, tươi sáng)",
-        "short_label": "CapCut · Chí Mai / Ban Mai",
-    },
-    "capcut_nhung_ngot": {
-        "id": "capcut_nhung_ngot", "gender": "ai", "group": "Nữ CapCut",
-        "voice": "en-US-AvaMultilingualNeural", "base_pitch": 2, "base_rate": -3, "ai_fx": "sweet",
-        "label": "CapCut · Nhung Ngọt Ngào (Nữ tâm sự, êm ái)",
-        "short_label": "CapCut · Nhung Ngọt Ngào",
-    },
-    "capcut_fangirl": {
-        "id": "capcut_fangirl", "gender": "ai", "group": "Nữ CapCut",
-        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 7, "base_rate": 9, "ai_fx": "teen",
-        "label": "CapCut · Fangirl Ngọt Ngào (Nữ phấn khích, idol)",
-        "short_label": "CapCut · Fangirl Ngọt Ngào",
-    },
-    "capcut_gai_moi_lon": {
-        "id": "capcut_gai_moi_lon", "gender": "ai", "group": "Nữ CapCut",
-        "voice": "en-US-EmmaMultilingualNeural", "base_pitch": 5, "base_rate": 5, "ai_fx": "teen",
-        "label": "CapCut · Giọng Gái Mới Lớn (Nữ teen, trong sáng)",
-        "short_label": "CapCut · Giọng Gái Mới Lớn",
+        "label": "CapCut · BV074/BV075 · AI Đa Vai Tự Phân Nam/Nữ",
+        "short_label": "CapCut · BV074/075 · Đa Vai",
     },
     "capcut_sunny_idol": {
-        "id": "capcut_sunny_idol", "gender": "ai", "group": "Nữ CapCut",
+        "id": "capcut_sunny_idol", "gender": "ai", "group": "Review Phim & BigTTS",
+        "bv_code": "multi_female_kiwi_uranus_bigtts", "bv_tag": "BigTTS",
         "voice": "en-US-EmmaMultilingualNeural", "base_pitch": 4, "base_rate": 7, "ai_fx": "bright",
-        "label": "CapCut · Sunny Idol (Nữ rạng rỡ, vlog trẻ trung)",
+        "label": "CapCut · BigTTS · Sunny Idol (Nữ rạng rỡ, vlog trẻ trung)",
         "short_label": "CapCut · Sunny Idol",
     },
-    "capcut_tieu_thu": {
-        "id": "capcut_tieu_thu", "gender": "ai", "group": "Nữ CapCut",
-        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 5, "base_rate": 6, "ai_fx": "sarcastic",
-        "label": "CapCut · Tiểu Thư Kiêu Kỳ (Nữ sang chảnh, đanh đá)",
-        "short_label": "CapCut · Tiểu Thư Kiêu Kỳ",
+    # --- Nhóm 3: Nữ CapCut · BV & BigTTS (7 giọng) ---
+    "capcut_nhung_ngot": {
+        "id": "capcut_nhung_ngot", "gender": "ai", "group": "Nữ CapCut · BV & BigTTS",
+        "bv_code": "multi_female_yangguangnv_uranus_bigtts", "bv_tag": "BigTTS",
+        "voice": "en-US-AvaMultilingualNeural", "base_pitch": 2, "base_rate": -3, "ai_fx": "sweet",
+        "label": "CapCut · BigTTS · Ban Mai / Nhung Ngọt Ngào (Êm ái)",
+        "short_label": "CapCut · Ban Mai / Nhung Ngọt",
+    },
+    "capcut_fangirl": {
+        "id": "capcut_fangirl", "gender": "ai", "group": "Nữ CapCut · BV & BigTTS",
+        "bv_code": "BV503_streaming", "bv_tag": "BV503",
+        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 7, "base_rate": 9, "ai_fx": "teen",
+        "label": "CapCut · BV503 · Fangirl Hoạt Bát (BV503_streaming)",
+        "short_label": "CapCut · BV503 · Fangirl",
+    },
+    "capcut_gai_moi_lon": {
+        "id": "capcut_gai_moi_lon", "gender": "ai", "group": "Nữ CapCut · BV & BigTTS",
+        "bv_code": "multi_female_peiqi_uranus_bigtts", "bv_tag": "BigTTS",
+        "voice": "en-US-EmmaMultilingualNeural", "base_pitch": 5, "base_rate": 5, "ai_fx": "teen",
+        "label": "CapCut · BigTTS · Giọng Gái Mới Lớn (Nữ teen trong sáng)",
+        "short_label": "CapCut · Gái Mới Lớn",
     },
     "capcut_asmr": {
-        "id": "capcut_asmr", "gender": "ai", "group": "Nữ CapCut",
+        "id": "capcut_asmr", "gender": "ai", "group": "Nữ CapCut · BV & BigTTS",
+        "bv_code": "BV511_streaming", "bv_tag": "BV511",
         "voice": "en-US-AvaMultilingualNeural", "base_pitch": -2, "base_rate": -10, "ai_fx": "asmr",
-        "label": "CapCut · ASMR Thì Thầm (Nữ êm dịu, chữa lành)",
-        "short_label": "CapCut · ASMR Thì Thầm",
+        "label": "CapCut · BV511 · ASMR / Chill Girl (BV511_streaming)",
+        "short_label": "CapCut · BV511 · ASMR Chill",
     },
-    # --- Nhóm 3: Nam CapCut (9 giọng) ---
-    "capcut_anh_dung": {
-        "id": "capcut_anh_dung", "gender": "ai", "group": "Nam CapCut",
-        "voice": "vi-VN-NamMinhNeural", "base_pitch": -3, "base_rate": 1, "ai_fx": "narrator",
-        "label": "CapCut · Anh Dũng (Nam trầm, mạnh mẽ)",
-        "short_label": "CapCut · Anh Dũng",
-    },
-    "capcut_nam_tram": {
-        "id": "capcut_nam_tram", "gender": "ai", "group": "Nam CapCut",
-        "voice": "vi-VN-NamMinhNeural", "base_pitch": -6, "base_rate": -5, "ai_fx": "warm",
-        "label": "CapCut · Giọng Nam Trầm (Kể chuyện, phim tài liệu)",
-        "short_label": "CapCut · Giọng Nam Trầm",
-    },
-    "capcut_warm_guy": {
-        "id": "capcut_warm_guy", "gender": "ai", "group": "Nam CapCut",
-        "voice": "en-US-AndrewMultilingualNeural", "base_pitch": -2, "base_rate": -2, "ai_fx": "warm",
-        "label": "CapCut · Chàng Trai Ấm Áp (Nam ngôn tình)",
-        "short_label": "CapCut · Chàng Trai Ấm Áp",
-    },
-    "capcut_funny": {
-        "id": "capcut_funny", "gender": "ai", "group": "Nam CapCut",
-        "voice": "vi-VN-NamMinhNeural", "base_pitch": 7, "base_rate": 12, "ai_fx": "bright",
-        "label": "CapCut · Thanh Niên Hài Hước (Nam lầy lội)",
-        "short_label": "CapCut · Thanh Niên Hài Hước",
-    },
-    "capcut_adam_bua": {
-        "id": "capcut_adam_bua", "gender": "ai", "group": "Nam CapCut",
-        "voice": "en-US-AndrewMultilingualNeural", "base_pitch": 2, "base_rate": 11, "ai_fx": "sarcastic",
-        "label": "CapCut · Adam Bựa (Nam review cà khịa, hài hước)",
-        "short_label": "CapCut · Adam Bựa",
-    },
-    "capcut_tong_tai": {
-        "id": "capcut_tong_tai", "gender": "ai", "group": "Nam CapCut",
-        "voice": "en-AU-WilliamMultilingualNeural", "base_pitch": -4, "base_rate": -4, "ai_fx": "deep_king",
-        "label": "CapCut · Tổng Tài Lạnh Lùng (Nam bá đạo, ngôn tình)",
-        "short_label": "CapCut · Tổng Tài Lạnh Lùng",
-    },
-    "capcut_co_trang": {
-        "id": "capcut_co_trang", "gender": "ai", "group": "Nam CapCut",
-        "voice": "vi-VN-NamMinhNeural", "base_pitch": -4, "base_rate": -3, "ai_fx": "deep_king",
-        "label": "CapCut · Cổ Trang Kiếm Hiệp (Nam hào sảng, khí chất)",
-        "short_label": "CapCut · Cổ Trang Kiếm Hiệp",
-    },
-    "capcut_alex_dai_de": {
-        "id": "capcut_alex_dai_de", "gender": "ai", "group": "Nam CapCut",
-        "voice": "en-AU-WilliamMultilingualNeural", "base_pitch": -5, "base_rate": -2, "ai_fx": "trailer",
-        "label": "CapCut · Alex Đại Đế (Nam uy quyền, hùng tráng)",
-        "short_label": "CapCut · Alex Đại Đế",
-    },
-    "capcut_nam_han": {
-        "id": "capcut_nam_han", "gender": "ai", "group": "Nam CapCut",
-        "voice": "ko-KR-HyunsuMultilingualNeural", "base_pitch": 0, "base_rate": 0, "ai_fx": "warm",
-        "label": "CapCut · Soái Ca Phim Hàn (Nam lịch lãm, truyền cảm)",
-        "short_label": "CapCut · Soái Ca Phim Hàn",
-    },
-    # --- Nhóm 4: MC & Bản Tin (5 giọng) ---
-    "ai_studio": {
-        "id": "ai_studio", "gender": "ai", "group": "MC & Bản Tin",
-        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 1, "base_rate": 5, "ai_fx": "news",
-        "label": "CapCut · MC Phòng Thu Nữ (Tin tức sắc nét)",
-        "short_label": "CapCut · MC Phòng Thu Nữ",
+    "capcut_ba_ngoai": {
+        "id": "capcut_ba_ngoai", "gender": "ai", "group": "Nữ CapCut · BV & BigTTS",
+        "bv_code": "BV138_streaming", "bv_tag": "BV138",
+        "voice": "pt-BR-ThalitaMultilingualNeural", "base_pitch": -3, "base_rate": -9, "ai_fx": "elder_f",
+        "label": "CapCut · BV138 · Bà Ngoại / Kể Chuyện Cổ Tích (BV138_streaming)",
+        "short_label": "CapCut · BV138 · Kể Chuyện",
     },
     "capcut_ban_tin_1": {
-        "id": "capcut_ban_tin_1", "gender": "ai", "group": "MC & Bản Tin",
+        "id": "capcut_ban_tin_1", "gender": "ai", "group": "Nữ CapCut · BV & BigTTS",
+        "bv_code": "multi_female_quanweinv_uranus_bigtts", "bv_tag": "BigTTS",
         "voice": "en-US-AvaMultilingualNeural", "base_pitch": 0, "base_rate": 4, "ai_fx": "news",
-        "label": "CapCut · Bản Tin 1 (Nữ biên tập viên thời sự)",
+        "label": "CapCut · BigTTS · Bản Tin 1 (Nữ biên tập viên thời sự)",
         "short_label": "CapCut · Bản Tin 1",
     },
     "capcut_ban_tin_nu": {
-        "id": "capcut_ban_tin_nu", "gender": "ai", "group": "MC & Bản Tin",
+        "id": "capcut_ban_tin_nu", "gender": "ai", "group": "Nữ CapCut · BV & BigTTS",
+        "bv_code": "multi_female_sisi_uranus_bigtts", "bv_tag": "BigTTS",
         "voice": "vi-VN-HoaiMyNeural", "base_pitch": -1, "base_rate": 3, "ai_fx": "crisp",
-        "label": "CapCut · Bản Tin Nữ (Nữ dẫn chương trình chuyên nghiệp)",
+        "label": "CapCut · BigTTS · Bản Tin Nữ (Nữ dẫn chương trình)",
         "short_label": "CapCut · Bản Tin Nữ",
     },
+    # --- Nhóm 4: Nam CapCut · BV & BigTTS (9 giọng) ---
+    "capcut_anh_dung": {
+        "id": "capcut_anh_dung", "gender": "ai", "group": "Nam CapCut · BV & BigTTS",
+        "bv_code": "BV510_streaming", "bv_tag": "BV510",
+        "voice": "vi-VN-NamMinhNeural", "base_pitch": -3, "base_rate": 1, "ai_fx": "narrator",
+        "label": "CapCut · BV510 · Anh Dũng (BV510_streaming · Nam mạnh mẽ)",
+        "short_label": "CapCut · BV510 · Anh Dũng",
+    },
+    "capcut_nam_tram": {
+        "id": "capcut_nam_tram", "gender": "ai", "group": "Nam CapCut · BV & BigTTS",
+        "bv_code": "multi_male_felipe_uranus_bigtts", "bv_tag": "BigTTS",
+        "voice": "vi-VN-NamMinhNeural", "base_pitch": -6, "base_rate": -5, "ai_fx": "warm",
+        "label": "CapCut · BigTTS · Giọng Nam Trầm (Kể chuyện, tài liệu)",
+        "short_label": "CapCut · Giọng Nam Trầm",
+    },
+    "capcut_warm_guy": {
+        "id": "capcut_warm_guy", "gender": "ai", "group": "Nam CapCut · BV & BigTTS",
+        "bv_code": "BV507_streaming", "bv_tag": "BV507",
+        "voice": "en-US-AndrewMultilingualNeural", "base_pitch": -2, "base_rate": -2, "ai_fx": "warm",
+        "label": "CapCut · BV507 · Chàng Trai Ấm Áp (BV507_streaming)",
+        "short_label": "CapCut · BV507 · Chàng Trai Ấm Áp",
+    },
+    "capcut_funny": {
+        "id": "capcut_funny", "gender": "ai", "group": "Nam CapCut · BV & BigTTS",
+        "bv_code": "BV213_streaming", "bv_tag": "BV213",
+        "voice": "vi-VN-NamMinhNeural", "base_pitch": 7, "base_rate": 12, "ai_fx": "bright",
+        "label": "CapCut · BV213 · Thanh Niên Hài Hước / Drama (BV213_streaming)",
+        "short_label": "CapCut · BV213 · Hài Hước",
+    },
+    "capcut_adam_bua": {
+        "id": "capcut_adam_bua", "gender": "ai", "group": "Nam CapCut · BV & BigTTS",
+        "bv_code": "BV433_streaming", "bv_tag": "BV433",
+        "voice": "en-US-AndrewMultilingualNeural", "base_pitch": 2, "base_rate": 11, "ai_fx": "sarcastic",
+        "label": "CapCut · BV433 · Adam Bựa / Quảng Cáo (BV433_streaming)",
+        "short_label": "CapCut · BV433 · Adam Bựa",
+    },
+    "capcut_tong_tai": {
+        "id": "capcut_tong_tai", "gender": "ai", "group": "Nam CapCut · BV & BigTTS",
+        "bv_code": "BV452_streaming", "bv_tag": "BV452",
+        "voice": "en-AU-WilliamMultilingualNeural", "base_pitch": -4, "base_rate": -4, "ai_fx": "deep_king",
+        "label": "CapCut · BV452 · Tổng Tài Lạnh Lùng (BV452_streaming)",
+        "short_label": "CapCut · BV452 · Tổng Tài",
+    },
+    "capcut_co_trang": {
+        "id": "capcut_co_trang", "gender": "ai", "group": "Nam CapCut · BV & BigTTS",
+        "bv_code": "BV540_streaming", "bv_tag": "BV540",
+        "voice": "vi-VN-NamMinhNeural", "base_pitch": -4, "base_rate": -3, "ai_fx": "deep_king",
+        "label": "CapCut · BV540 · Cổ Trang Kiếm Hiệp (BV540_streaming)",
+        "short_label": "CapCut · BV540 · Cổ Trang",
+    },
+    "capcut_nam_han": {
+        "id": "capcut_nam_han", "gender": "ai", "group": "Nam CapCut · BV & BigTTS",
+        "bv_code": "BV072_streaming", "bv_tag": "BV072",
+        "voice": "ko-KR-HyunsuMultilingualNeural", "base_pitch": 0, "base_rate": 0, "ai_fx": "warm",
+        "label": "CapCut · BV072 · Soái Ca Phim Hàn (BV072_streaming)",
+        "short_label": "CapCut · BV072 · Soái Ca",
+    },
+    "capcut_ong_lao": {
+        "id": "capcut_ong_lao", "gender": "ai", "group": "Nam CapCut · BV & BigTTS",
+        "bv_code": "BV029_streaming", "bv_tag": "BV029",
+        "voice": "en-AU-WilliamMultilingualNeural", "base_pitch": -6, "base_rate": -8, "ai_fx": "elder_m",
+        "label": "CapCut · BV029 · Ông Lão Kể Chuyện (BV029_streaming)",
+        "short_label": "CapCut · BV029 · Ông Lão",
+    },
+    # --- Nhóm 5: MC, Bản Tin & Hiệu Ứng Đặc Biệt (7 giọng) ---
+    "ai_studio": {
+        "id": "ai_studio", "gender": "ai", "group": "MC, Bản Tin & Hiệu Ứng",
+        "bv_code": "BV505_streaming", "bv_tag": "BV505",
+        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 1, "base_rate": 5, "ai_fx": "news",
+        "label": "CapCut · BV505 · MC Phòng Thu Nữ (BV505_streaming)",
+        "short_label": "CapCut · BV505 · MC Phòng Thu",
+    },
     "capcut_nam_ban_tin": {
-        "id": "capcut_nam_ban_tin", "gender": "ai", "group": "MC & Bản Tin",
+        "id": "capcut_nam_ban_tin", "gender": "ai", "group": "MC, Bản Tin & Hiệu Ứng",
+        "bv_code": "multi_female_xinwenjieshuo_uranus_bigtts", "bv_tag": "BigTTS",
         "voice": "vi-VN-NamMinhNeural", "base_pitch": -1, "base_rate": 4, "ai_fx": "news",
-        "label": "CapCut · Nam Bản Tin / MC Tự Tin (Thời sự chuẩn mực)",
+        "label": "CapCut · BigTTS · Nam Bản Tin / MC Tự Tin",
         "short_label": "CapCut · Nam Bản Tin",
     },
     "capcut_phong_vien": {
-        "id": "capcut_phong_vien", "gender": "ai", "group": "MC & Bản Tin",
+        "id": "capcut_phong_vien", "gender": "ai", "group": "MC, Bản Tin & Hiệu Ứng",
+        "bv_code": "multi_female_tianmeijieshuo_uranus_bigtts", "bv_tag": "BigTTS",
         "voice": "en-US-BrianMultilingualNeural", "base_pitch": 2, "base_rate": 9, "ai_fx": "reporter",
-        "label": "CapCut · Phóng Viên Hiện Trường (Nam nhanh, rõ chữ)",
+        "label": "CapCut · BigTTS · Phóng Viên Hiện Trường (Nhanh, rõ chữ)",
         "short_label": "CapCut · Phóng Viên",
     },
-    # --- Nhóm 5: Nhân Vật, Kể Chuyện & Hiệu Ứng (10 giọng) ---
-    "capcut_chibi": {
-        "id": "capcut_chibi", "gender": "ai", "group": "Nhân Vật & Hiệu Ứng",
-        "voice": "vi-VN-HoaiMyNeural", "base_pitch": 8, "base_rate": 4, "ai_fx": "chibi",
-        "label": "CapCut · Giọng Bé / Em Bé Dễ Thương (Chibi)",
-        "short_label": "CapCut · Em Bé Dễ Thương",
-    },
     "capcut_cartoon": {
-        "id": "capcut_cartoon", "gender": "ai", "group": "Nhân Vật & Hiệu Ứng",
+        "id": "capcut_cartoon", "gender": "ai", "group": "MC, Bản Tin & Hiệu Ứng",
+        "bv_code": "BV567_streaming_dsp", "bv_tag": "BV567-DSP",
         "voice": "vi-VN-NamMinhNeural", "base_pitch": 8, "base_rate": 8, "ai_fx": "cartoon",
-        "label": "CapCut · Sóc Chuột / Hoạt Hình (Vui nhộn)",
-        "short_label": "CapCut · Sóc Chuột Hoạt Hình",
+        "label": "CapCut · BV567-DSP · Sóc Chuột / Hoạt Hình (BV567_streaming_dsp)",
+        "short_label": "CapCut · BV567-DSP · Hoạt Hình",
     },
     "capcut_mystery": {
-        "id": "capcut_mystery", "gender": "ai", "group": "Nhân Vật & Hiệu Ứng",
+        "id": "capcut_mystery", "gender": "ai", "group": "MC, Bản Tin & Hiệu Ứng",
+        "bv_code": "BV567_streaming_demon_dsp", "bv_tag": "BV567-DEMON",
         "voice": "vi-VN-NamMinhNeural", "base_pitch": -6, "base_rate": -8, "ai_fx": "mystery",
-        "label": "CapCut · Kể Chuyện Đêm Khuya (Trầm ma mị)",
-        "short_label": "CapCut · Đêm Khuya Ma Mị",
+        "label": "CapCut · BV567-DEMON · Đêm Khuya Ma Mị (BV567_streaming_demon_dsp)",
+        "short_label": "CapCut · BV567-DEMON · Ma Mị",
     },
     "capcut_trailer": {
-        "id": "capcut_trailer", "gender": "ai", "group": "Nhân Vật & Hiệu Ứng",
+        "id": "capcut_trailer", "gender": "ai", "group": "MC, Bản Tin & Hiệu Ứng",
+        "bv_code": "BV568_streaming", "bv_tag": "BV568",
         "voice": "en-US-AndrewMultilingualNeural", "base_pitch": -5, "base_rate": -5, "ai_fx": "trailer",
-        "label": "CapCut · Phim Điện Ảnh / Trailer (Nam rạp trầm vang)",
-        "short_label": "CapCut · Trailer Điện Ảnh",
-    },
-    "capcut_ba_ngoai": {
-        "id": "capcut_ba_ngoai", "gender": "ai", "group": "Nhân Vật & Hiệu Ứng",
-        "voice": "pt-BR-ThalitaMultilingualNeural", "base_pitch": -3, "base_rate": -9, "ai_fx": "elder_f",
-        "label": "CapCut · Bà Ngoại Kể Chuyện (Ấm áp, cổ tích)",
-        "short_label": "CapCut · Bà Ngoại Kể Chuyện",
-    },
-    "capcut_ong_lao": {
-        "id": "capcut_ong_lao", "gender": "ai", "group": "Nhân Vật & Hiệu Ứng",
-        "voice": "en-AU-WilliamMultilingualNeural", "base_pitch": -6, "base_rate": -8, "ai_fx": "elder_m",
-        "label": "CapCut · Ông Lão Kể Chuyện (Trầm đục, kinh nghiệm)",
-        "short_label": "CapCut · Ông Lão Kể Chuyện",
+        "label": "CapCut · BV568 · Phim Điện Ảnh / Trailer (BV568_streaming)",
+        "short_label": "CapCut · BV568 · Trailer Điện Ảnh",
     },
     "capcut_thien_dinh": {
-        "id": "capcut_thien_dinh", "gender": "ai", "group": "Nhân Vật & Hiệu Ứng",
+        "id": "capcut_thien_dinh", "gender": "ai", "group": "MC, Bản Tin & Hiệu Ứng",
+        "bv_code": "BV531_streaming", "bv_tag": "BV531",
         "voice": "en-US-AndrewMultilingualNeural", "base_pitch": -3, "base_rate": -11, "ai_fx": "zen",
-        "label": "CapCut · Thiền Định / Chữa Lành (Trầm ấm, thư thái)",
-        "short_label": "CapCut · Thiền Định Chữa Lành",
-    },
-    "capcut_viet_rung": {
-        "id": "capcut_viet_rung", "gender": "ai", "group": "Nhân Vật & Hiệu Ứng",
-        "voice": "vi-VN-NamMinhNeural", "base_pitch": 4, "base_rate": 6, "ai_fx": "vibrato",
-        "label": "CapCut · Việt Rung / Việt Méo (Hiệu ứng rung hài hước)",
-        "short_label": "CapCut · Việt Rung / Méo",
-    },
-    "capcut_kenny_quy": {
-        "id": "capcut_kenny_quy", "gender": "ai", "group": "Nhân Vật & Hiệu Ứng",
-        "voice": "vi-VN-NamMinhNeural", "base_pitch": -8, "base_rate": -6, "ai_fx": "demon",
-        "label": "CapCut · Kenny Đại Đế / Quỷ Việt (Trầm khàn, phản diện)",
-        "short_label": "CapCut · Quỷ Việt / Kenny",
-    },
-    "ai_digital": {
-        "id": "ai_digital", "gender": "ai", "group": "Nhân Vật & Hiệu Ứng",
-        "voice": "vi-VN-NamMinhNeural", "base_pitch": -2, "base_rate": 6, "ai_fx": "robot",
-        "label": "CapCut · Robot VN / Kỹ Thuật Số (Sci-Fi)",
-        "short_label": "CapCut · Robot VN",
+        "label": "CapCut · BV531 · Thiền Định / Chữa Lành (BV531_streaming)",
+        "short_label": "CapCut · BV531 · Thiền Định",
     },
 }
 
@@ -396,6 +466,7 @@ TONE_PROSODY: dict[str, tuple[int, int, float]] = {
 
 
 def public_voice_catalog() -> dict:
+    bp_enabled = config.has_byteplus_tts()
     female_list = [
         {"id": p["id"], "label": p["label"], "short_label": p.get("short_label", p["label"])}
         for p in VOICE_PRESETS.values() if p["gender"] == "female"
@@ -410,6 +481,9 @@ def public_voice_catalog() -> dict:
             "label": p["label"],
             "short_label": p.get("short_label", p["label"]),
             "group": p.get("group", "CapCut AI"),
+            "bv_code": p.get("bv_code"),
+            "bv_tag": p.get("bv_tag"),
+            "native_ready": bool(bp_enabled and p.get("bv_code")),
         }
         for p in VOICE_PRESETS.values() if p["gender"] == "ai"
     ]
@@ -418,12 +492,25 @@ def public_voice_catalog() -> dict:
         "male": male_list,
         "ai": ai_list,
         "capcut_count": len(ai_list),
+        "bv_count": sum(1 for x in ai_list if str(x.get("bv_code") or "").startswith("BV")),
         "total_count": len(VOICE_PRESETS),
+        "byteplus_tts": bp_enabled,
         "styles": [
             {"id": s["id"], "label": s["label"]}
             for s in DUB_STYLES.values()
         ],
     }
+
+
+def pick_bv_speaker(pref: str, ai_preset: str = "ai_review", gender: str = "unknown") -> str | None:
+    """Trả về mã giọng gốc BytePlus/CapCut (`BV...` hoặc `*_bigtts`) tương ứng nếu đang ở chế độ AI CapCut."""
+    if pref != "ai":
+        return None
+    preset = VOICE_PRESETS.get(ai_preset) or VOICE_PRESETS["ai_review"]
+    if gender == "female" and preset.get("bv_code_female"):
+        return str(preset["bv_code_female"])
+    code = preset.get("bv_code")
+    return str(code) if code else None
 
 
 def pick_voice(lang: str, pref: str, gender: str) -> str:
@@ -577,6 +664,174 @@ async def _synth_gtts_mp3_bytes(text: str, lang: str = "vi") -> bytes:
     return await _synth_mp3_bytes(clean, fallback_voice, rate=4, pitch_hz=0, lang=lang)
 
 
+def _get_bp_client() -> httpx.AsyncClient:
+    global _BP_CLIENT
+    if _BP_CLIENT is None or _BP_CLIENT.is_closed:
+        _BP_CLIENT = httpx.AsyncClient(
+            timeout=httpx.Timeout(22.0, connect=8.0),
+            limits=httpx.Limits(max_connections=12, max_keepalive_connections=8, keepalive_expiry=55.0),
+        )
+    return _BP_CLIENT
+
+
+def _extract_bp_stream_audio(raw_text: str) -> tuple[bytes, int | None, str]:
+    """Giải mã luồng JSON trả về từ BytePlus /api/v3/tts/unidirectional thành mảng byte MP3."""
+    decoder = json.JSONDecoder()
+    audio_buf = bytearray()
+    err_code: int | None = None
+    err_msg = ""
+    s = raw_text.strip()
+    pos = 0
+    n = len(s)
+    while pos < n:
+        while pos < n and s[pos] in " \t\r\n":
+            pos += 1
+        if pos >= n:
+            break
+        if s.startswith("data:", pos):
+            pos += 5
+            continue
+        try:
+            obj, next_pos = decoder.raw_decode(s, pos)
+            pos = next_pos
+        except json.JSONDecodeError:
+            nl = s.find("\n", pos)
+            if nl < 0:
+                break
+            pos = nl + 1
+            continue
+        if not isinstance(obj, dict):
+            continue
+        code = obj.get("code")
+        msg = str(obj.get("message") or "")
+        chunk_b64 = obj.get("data")
+        if chunk_b64 and isinstance(chunk_b64, str):
+            try:
+                audio_buf += base64.b64decode(chunk_b64)
+            except Exception:
+                pass
+        if code not in (None, 0, 20000000):
+            err_code = int(code) if str(code).isdigit() else -1
+            err_msg = msg
+    return bytes(audio_buf), err_code, err_msg
+
+
+def _bp_candidate_resources(speaker: str, override: str = "") -> list[str]:
+    if override:
+        return [override]
+    if "bigtts" in speaker.lower():
+        return ["seed-tts-2.0", "seed-tts-1.0"]
+    return ["seed-tts-1.0", "volc.service_type.1000009", "seed-tts-2.0"]
+
+
+async def _synth_byteplus_mp3(
+    text: str,
+    speaker: str,
+    *,
+    rate: int = 0,
+    pitch_hz: int = 0,
+    lang: str = "vi",
+    tone: str = "normal",
+) -> bytes:
+    """Tổng hợp giọng CapCut BV / BigTTS gốc thông qua API chính thức BytePlus Seed Speech HTTP.
+    Trả về b'' nếu chưa cấu hình khóa hoặc giọng tạm thời không khả dụng để tự dự phòng sang Edge Neural + FX.
+    """
+    global _BP_AUTH_COOLDOWN_UNTIL
+    clean = _clean_for_tts(text)
+    if not clean or not speaker:
+        return b""
+    now = time.time()
+    if now < _BP_AUTH_COOLDOWN_UNTIL:
+        return b""
+    if now < _BP_SPEAKER_COOLDOWN.get(speaker, 0.0):
+        return b""
+
+    bp = config.get_byteplus_tts()
+    if not (bp["api_key"] or (bp["app_id"] and bp["access_key"])):
+        return b""
+
+    speech_rate = int(max(-50, min(100, rate)))
+    audio_params: dict = {
+        "format": "mp3",
+        "sample_rate": 24000,
+        "bit_rate": 64000,
+        "speech_rate": speech_rate,
+    }
+    emo = _BP_EMOTION_MAP.get(tone or "normal")
+    if emo and "bigtts" in speaker.lower():
+        audio_params["emotion"] = emo
+        audio_params["emotion_scale"] = 4
+
+    additions_obj: dict = {
+        "disable_markdown_filter": True,
+        "disable_emoji_filter": True,
+        "cache_config": {"text_type": 1, "use_cache": True},
+    }
+    bp_lang = _BP_LANG_MAP.get(lang)
+    if bp_lang:
+        additions_obj["explicit_language"] = bp_lang
+    bp_pitch = int(max(-12, min(12, round(pitch_hz * 0.75))))
+    if bp_pitch != 0:
+        additions_obj["post_process"] = {"pitch": bp_pitch}
+
+    payload = {
+        "user": {"uid": config.SITE_SLUG},
+        "req_params": {
+            "text": clean,
+            "speaker": speaker,
+            "audio_params": audio_params,
+            "additions": json.dumps(additions_obj, ensure_ascii=False),
+        },
+    }
+
+    resources = _bp_candidate_resources(speaker, bp["resource_id"])
+    hc = _get_bp_client()
+    all_denied = True
+
+    for rid in resources:
+        headers = {
+            "X-Api-Resource-Id": rid,
+            "X-Api-App-Key": _BP_FIXED_APP_KEY,
+            "X-Api-Request-Id": str(uuid.uuid4()),
+            "Content-Type": "application/json",
+            "Connection": "keep-alive",
+        }
+        if bp["api_key"]:
+            headers["X-Api-Key"] = bp["api_key"]
+        else:
+            headers["X-Api-App-Id"] = bp["app_id"]
+            headers["X-Api-Access-Key"] = bp["access_key"]
+
+        try:
+            async with _BP_SEM:
+                resp = await hc.post(bp["endpoint"], headers=headers, json=payload)
+            logid = resp.headers.get("x-tt-logid", "")
+            if resp.status_code in (401, 403):
+                log.warning("BytePlus TTS từ chối xác thực HTTP %d (logid=%s) → dự phòng Edge TTS", resp.status_code, logid)
+                _BP_AUTH_COOLDOWN_UNTIL = time.time() + 120.0
+                return b""
+            if resp.status_code >= 500:
+                all_denied = False
+                log.warning("BytePlus TTS lỗi máy chủ HTTP %d (speaker=%s, rid=%s)", resp.status_code, speaker, rid)
+                continue
+            audio_bytes, err_code, err_msg = _extract_bp_stream_audio(resp.text)
+            if audio_bytes and len(audio_bytes) > 128:
+                return audio_bytes
+            if err_code == 45000000:
+                log.info("BytePlus speaker=%s chưa mở trên resource=%s (%s) → thử resource khác", speaker, rid, err_msg[:80])
+                continue
+            all_denied = False
+            if err_code is not None:
+                log.warning("BytePlus TTS code=%s speaker=%s rid=%s msg=%s (logid=%s)", err_code, speaker, rid, err_msg[:120], logid)
+        except Exception as e:
+            all_denied = False
+            log.warning("BytePlus TTS kết nối lỗi (speaker=%s, rid=%s): %s", speaker, rid, e)
+
+    if all_denied:
+        _BP_SPEAKER_COOLDOWN[speaker] = time.time() + 300.0
+    return b""
+
+
 async def _synth_mp3_bytes(text: str, voice: str, rate: int = 0, pitch_hz: int = 0, lang: str = "vi") -> bytes:
     clean = _clean_for_tts(text)
     if not clean:
@@ -635,18 +890,34 @@ async def preview_mp3(preset_id: str, dub_style: str = "natural", dub_speed: flo
     speed_delta = int(round((spd - 1.0) * 100))
     rate = int(max(-35, min(60, preset["base_rate"] + style["rate_bias"] + speed_delta)))
     pitch = int(max(-8, min(8, preset["base_pitch"] + style["pitch_bias"])))
-    if preset.get("ai_fx") or preset["voice"] == GTTS_MARKER:
-        raw = await _synth_mp3_bytes(sample_text, preset["voice"], rate=rate, pitch_hz=pitch, lang="vi")
-        gtts_tempo = spd if (preset["voice"] == GTTS_MARKER and abs(spd - 1.0) > 0.02) else None
-        pcm = media.trim_silence(await media.decode_audio_with_fx(raw, ai_fx=preset.get("ai_fx"), tempo=gtts_tempo))
-        pcm = media.master_voice_pcm(pcm, target_rms=0.20, peak_limit=0.94)
-        tmp = await media.run([
-            "ffmpeg", "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "pipe:0",
-            "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "48k", "-f", "mp3", "-",
-        ], input=pcm.astype(np.float32).tobytes())
-        data = tmp
-    else:
-        data = await _synth_mp3_bytes(sample_text, preset["voice"], rate=rate, pitch_hz=pitch, lang="vi")
+
+    # Ưu tiên giọng BytePlus BV / BigTTS gốc nếu đã cấu hình API chính thức
+    bv_code = preset.get("bv_code")
+    data = b""
+    if bv_code and config.has_byteplus_tts():
+        bp_rate = int(max(-40, min(80, style["rate_bias"] + speed_delta)))
+        bp_raw = await _synth_byteplus_mp3(sample_text, str(bv_code), rate=bp_rate, pitch_hz=style["pitch_bias"], lang="vi")
+        if bp_raw:
+            pcm = media.trim_silence(await media.decode_audio(bp_raw))
+            if len(pcm) > 0:
+                pcm = media.master_voice_pcm(pcm, target_rms=0.20, peak_limit=0.94)
+                data = await media.run([
+                    "ffmpeg", "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "pipe:0",
+                    "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "48k", "-f", "mp3", "-",
+                ], input=pcm.astype(np.float32).tobytes())
+
+    if not data:
+        if preset.get("ai_fx") or preset["voice"] == GTTS_MARKER:
+            raw = await _synth_mp3_bytes(sample_text, preset["voice"], rate=rate, pitch_hz=pitch, lang="vi")
+            gtts_tempo = spd if (preset["voice"] == GTTS_MARKER and abs(spd - 1.0) > 0.02) else None
+            pcm = media.trim_silence(await media.decode_audio_with_fx(raw, ai_fx=preset.get("ai_fx"), tempo=gtts_tempo))
+            pcm = media.master_voice_pcm(pcm, target_rms=0.20, peak_limit=0.94)
+            data = await media.run([
+                "ffmpeg", "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "pipe:0",
+                "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "48k", "-f", "mp3", "-",
+            ], input=pcm.astype(np.float32).tobytes())
+        else:
+            data = await _synth_mp3_bytes(sample_text, preset["voice"], rate=rate, pitch_hz=pitch, lang="vi")
     if data:
         if len(_PREVIEW_CACHE) > 120:
             _PREVIEW_CACHE.clear()
@@ -667,8 +938,9 @@ async def synth_fit(
     dub_speed: float = 1.0,
     tone: str = "normal",
     ai_fx: str | None = None,
+    bv_speaker: str | None = None,
 ) -> np.ndarray:
-    """Tổng hợp câu thuyết minh khớp sát khẩu hình (lip-sync): mở tiếng đúng lúc nhân vật nói và kết thúc gọn khi khép miệng."""
+    """Tổng hợp câu thuyết minh khớp sát khẩu hình (lip-sync): ưu tiên BytePlus BV gốc nếu đã cấu hình, tự dự phòng Edge Neural + FX."""
     avail = max(avail, 0.38)
     orig = max(0.32, orig_dur if orig_dur is not None else avail)
     spd = round(min(1.50, max(0.75, float(dub_speed or 1.0))), 2)
@@ -695,12 +967,24 @@ async def synth_fit(
     else:
         rate = max(-30, min(55, pref_rate))
 
-    raw = await _synth_mp3_bytes(text, voice, rate=rate, pitch_hz=pitch_hz, lang=lang)
+    used_byteplus = False
+    raw = b""
+    if bv_speaker and config.has_byteplus_tts():
+        bp_rate = int(max(-40, min(80, rate - base_rate)))
+        raw = await _synth_byteplus_mp3(text, bv_speaker, rate=bp_rate, pitch_hz=int(st["pitch_bias"]), lang=lang, tone=tone)
+        if raw:
+            used_byteplus = True
+
+    if not raw:
+        raw = await _synth_mp3_bytes(text, voice, rate=rate, pitch_hz=pitch_hz, lang=lang)
     if not raw:
         return np.zeros((0, 2), np.float32)
 
-    gtts_tempo = spd if (voice == GTTS_MARKER and abs(spd - 1.0) > 0.02) else None
-    pcm = media.trim_silence(await media.decode_audio_with_fx(raw, ai_fx=ai_fx, tempo=gtts_tempo))
+    if used_byteplus:
+        pcm = media.trim_silence(await media.decode_audio(raw))
+    else:
+        gtts_tempo = spd if (voice == GTTS_MARKER and abs(spd - 1.0) > 0.02) else None
+        pcm = media.trim_silence(await media.decode_audio_with_fx(raw, ai_fx=ai_fx, tempo=gtts_tempo))
     if len(pcm) == 0:
         return pcm
 
