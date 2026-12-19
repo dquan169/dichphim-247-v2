@@ -383,6 +383,8 @@
 
   function applyTheme() {
     document.documentElement.setAttribute("data-theme", settings.theme);
+    const tc = document.querySelector('meta[name="theme-color"]');
+    if (tc) tc.setAttribute("content", { default: "#0d1318", tet2027: "#160608", noel2027: "#070e17" }[settings.theme] || "#0d1318");
     const fxActive = Boolean(settings.fx && !settings.eco);
     document.body.classList.toggle("fx-off", !fxActive);
     syncEcoUi();
@@ -4768,6 +4770,147 @@
   function escapeHtml(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
   function shake() { el.form.classList.remove("shake"); void el.form.offsetWidth; el.form.classList.add("shake"); }
 
+  // ---------------- PWA: cài App iPhone & Android, service worker, nhận link được chia sẻ ----------------
+  const pwa = (() => {
+    const ua = navigator.userAgent || "";
+    const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const isAndroid = /Android/i.test(ua);
+    const isIOSSafari = isIOS && /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|FBAN|FBAV|FB_IAB|Instagram|Line\/|Zalo|GSA\/|TikTok|musical_ly/i.test(ua);
+    const mq = (q) => { try { return window.matchMedia(q).matches; } catch { return false; } };
+    const isStandalone = () => mq("(display-mode: standalone)") || mq("(display-mode: fullscreen)") || mq("(display-mode: minimal-ui)") || navigator.standalone === true;
+
+    const topBtn = $("#install-app-btn");
+    const drawerBtn = $("#drawer-install-btn");
+    const guide = $("#install-guide");
+    const toast = $("#pwa-update-toast");
+    const toastText = toast?.querySelector("span");
+    const toastBtn = $("#pwa-update-btn");
+    let deferredPrompt = null;
+    let waitingWorker = null;
+    let reloadRequested = false;
+
+    function refreshButtons() {
+      const standalone = isStandalone();
+      document.documentElement.classList.toggle("is-standalone", standalone);
+      const canPrompt = Boolean(deferredPrompt);
+      if (topBtn) topBtn.hidden = standalone || !(canPrompt || isIOS || isAndroid);
+      if (drawerBtn) drawerBtn.hidden = standalone || !(canPrompt || isIOS || isAndroid);
+    }
+
+    function openGuide() {
+      if (!guide) return;
+      const showIOS = isIOS || !isAndroid;
+      $("#install-steps-ios").hidden = !showIOS;
+      $("#install-ios-nonsafari").hidden = !(isIOS && !isIOSSafari);
+      $("#install-steps-android").hidden = isIOS;
+      try { closeDrawer(); } catch { /* ignore */ }
+      if (typeof guide.showModal === "function") { if (!guide.open) guide.showModal(); } else guide.setAttribute("open", "");
+    }
+    function closeGuide() { if (guide?.open) guide.close(); else guide?.removeAttribute("open"); }
+
+    async function install() {
+      if (deferredPrompt) {
+        const p = deferredPrompt;
+        deferredPrompt = null;
+        try {
+          await p.prompt();
+          const choice = await p.userChoice;
+          if (choice && choice.outcome === "accepted") showToast("🎉 Đang cài Dịch Phim lên máy của bạn…", null);
+        } catch { openGuide(); }
+        refreshButtons();
+        return;
+      }
+      openGuide();
+    }
+
+    function showToast(msg, actionLabel) {
+      if (!toast) return;
+      if (toastText) toastText.textContent = msg;
+      if (toastBtn) { toastBtn.hidden = !actionLabel; if (actionLabel) toastBtn.textContent = actionLabel; }
+      toast.hidden = false;
+      if (!actionLabel) setTimeout(() => { toast.hidden = true; }, 5000);
+    }
+
+    function trackWorker(worker) {
+      if (!worker) return;
+      const check = () => {
+        if (worker.state === "installed" && navigator.serviceWorker.controller) {
+          waitingWorker = worker;
+          showToast("✨ Đã có phiên bản mới của Dịch Phim.", "Tải lại");
+        }
+      };
+      check();
+      worker.addEventListener("statechange", check);
+    }
+
+    function registerSW() {
+      if (!("serviceWorker" in navigator) || !/^https?:$/.test(location.protocol)) return;
+      navigator.serviceWorker.register("./sw.js", { scope: "./" }).then((reg) => {
+        if (reg.waiting) trackWorker(reg.waiting);
+        reg.addEventListener("updatefound", () => trackWorker(reg.installing));
+        document.addEventListener("visibilitychange", () => { if (!document.hidden) reg.update().catch(() => {}); });
+      }).catch(() => { /* trình duyệt chặn SW (chế độ riêng tư…) – web vẫn chạy bình thường */ });
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (reloadRequested) location.reload();
+      });
+    }
+
+    // Link được chia sẻ từ YouTube/TikTok/Facebook… vào App (Android share target)
+    function takeSharedUrl() {
+      let params;
+      try { params = new URLSearchParams(location.search); } catch { return null; }
+      const keys = ["share_url", "share_text", "share_title", "url", "text"];
+      if (!keys.some((k) => params.has(k))) return null;
+      let found = null;
+      for (const k of keys) {
+        const m = String(params.get(k) || "").match(/https?:\/\/[^\s<>"'】\]）)]+/i);
+        if (m) { found = m[0].replace(/[.,;!?]+$/, ""); break; }
+      }
+      keys.forEach((k) => params.delete(k));
+      const qs = params.toString();
+      try { history.replaceState(null, "", location.pathname + (qs ? `?${qs}` : "") + location.hash); } catch { /* ignore */ }
+      return found;
+    }
+    function takeNewShortcut() {
+      if (location.hash !== "#new") return false;
+      try { history.replaceState(null, "", location.pathname + location.search); } catch { /* ignore */ }
+      return true;
+    }
+
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      refreshButtons();
+    });
+    window.addEventListener("appinstalled", () => {
+      deferredPrompt = null;
+      refreshButtons();
+      showToast("✅ Đã cài Dịch Phim! Mở từ biểu tượng trên màn hình chính.", null);
+    });
+    try { window.matchMedia("(display-mode: standalone)").addEventListener("change", refreshButtons); } catch { /* ignore */ }
+
+    topBtn?.addEventListener("click", install);
+    drawerBtn?.addEventListener("click", install);
+    $("#install-guide-close")?.addEventListener("click", closeGuide);
+    $("#install-guide-ok")?.addEventListener("click", closeGuide);
+    guide?.addEventListener("click", (e) => { if (e.target === guide) closeGuide(); });
+    toastBtn?.addEventListener("click", () => {
+      if (waitingWorker) {
+        reloadRequested = true;
+        waitingWorker.postMessage({ type: "SKIP_WAITING" });
+        setTimeout(() => location.reload(), 2500);
+      }
+      toast.hidden = true;
+    });
+    $("#pwa-update-dismiss")?.addEventListener("click", () => { toast.hidden = true; });
+
+    refreshButtons();
+    if (document.readyState === "complete") registerSW();
+    else window.addEventListener("load", registerSW, { once: true });
+
+    return { isStandalone, isIOS, isAndroid, openGuide, install, takeSharedUrl, takeNewShortcut };
+  })();
+
   // ---------------- khởi động & tự khôi phục video đang dịch khi tải lại trang ----------------
   async function restoreSessionOnBoot() {
     const hashMatch = location.hash.match(/job=([a-f0-9]{10})/);
@@ -4824,9 +4967,22 @@
   });
   window.addEventListener("online", refreshConnectionOnResume);
 
+  const pwaSharedUrl = pwa.takeSharedUrl();
+  const pwaNewShortcut = pwa.takeNewShortcut();
+
   resolveApiBase().then(async () => {
     await handleOAuthReturn();
     loadHealth();
+    if (pwaSharedUrl) {
+      // Mở App từ nút "Chia sẻ" của YouTube/TikTok… → điền link & bắt đầu dịch ngay.
+      el.input.value = pwaSharedUrl;
+      createJob(pwaSharedUrl);
+      return;
+    }
+    if (pwaNewShortcut) {
+      try { el.input.focus(); } catch { /* ignore */ }
+      return;
+    }
     await restoreSessionOnBoot();
   });
 })();

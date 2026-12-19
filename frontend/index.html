@@ -10,9 +10,19 @@
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;0,800;1,600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <link rel="icon" type="image/png" href="./favicon.png?v=2027v">
-  <link rel="stylesheet" href="./styles.css?v=2027x">
+  <!-- PWA: cài web thành App trên iPhone (Safari) & Android (Chrome) -->
+  <link rel="manifest" href="./manifest.webmanifest">
+  <meta name="theme-color" content="#0d1318">
+  <meta name="application-name" content="Dịch Phim">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Dịch Phim">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css?v=2027y">
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" defer></script>
-  <script src="./app.js?v=2027x" defer></script>
+  <script src="./app.js?v=2027y" defer></script>
 </head>
 <body>
   <!-- Lớp hiệu ứng ánh sáng nền & Canvas hoạt hoạ tương tác theo 3 chủ đề (tắt hoàn toàn khi phát phim / toàn màn hình) -->
@@ -406,6 +416,10 @@
       <button class="btn btn-ghost topbar-login-btn" id="open-login-btn" type="button" title="Đăng nhập hoặc tạo tài khoản Google, Facebook">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4.2 4.2 0 1 0-4.2-4.2A4.2 4.2 0 0 0 12 12Zm0 2.2c-4 0-7.5 2-7.5 4.8V20h15v-1c0-2.8-3.5-4.8-7.5-4.8Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <span class="hide-xs" id="topbar-login-label">Đăng nhập</span>
+      </button>
+      <button class="btn btn-ghost install-app-btn" id="install-app-btn" type="button" hidden title="Cài Dịch Phim thành ứng dụng trên điện thoại / máy tính">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0-4-4m4 4 4-4M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="hide-xs">Cài App</span>
       </button>
       <button class="btn btn-ghost" id="new-btn" type="button" hidden>Dịch video khác</button>
       <!-- Menu 3 gạch bên phải: Tài khoản, Lịch sử xem & Thông tin tác giả -->
@@ -1177,10 +1191,60 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3m-9 0h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
             <span>Quản trị chủ web (Chỉ chủ sở hữu)</span>
           </button>
+          <button type="button" class="btn btn-primary btn-block install-app-btn" id="drawer-install-btn" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0-4-4m4 4 4-4M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>📲 Cài Dịch Phim thành App (iPhone &amp; Android)</span>
+          </button>
         </div>
       </section>
     </div>
   </aside>
+
+  <!-- ============ HƯỚNG DẪN CÀI APP (PWA) CHO IPHONE / ANDROID ============ -->
+  <dialog class="modal install-guide" id="install-guide" aria-labelledby="install-guide-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="install-guide-title">📲 Cài Dịch Phim lên màn hình chính</h2>
+          <p>Mở như ứng dụng thật: toàn màn hình, có biểu tượng riêng, không cần App Store / CH Play.</p>
+        </div>
+        <button type="button" class="icon-btn" id="install-guide-close" aria-label="Đóng">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="install-steps" id="install-steps-ios" hidden>
+          <strong class="install-os">iPhone / iPad (Safari)</strong>
+          <ol>
+            <li>Nhấn nút <b>Chia sẻ</b> <span class="ios-share-ico" aria-hidden="true">⬆︎</span> ở thanh dưới (hoặc trên) của Safari.</li>
+            <li>Kéo xuống chọn <b>“Thêm vào MH chính”</b> (Add to Home Screen).</li>
+            <li>Nhấn <b>Thêm</b> — biểu tượng <b>Dịch Phim</b> sẽ xuất hiện trên màn hình chính.</li>
+          </ol>
+          <p class="help-text" id="install-ios-nonsafari" hidden>⚠️ Bạn đang mở bằng trình duyệt khác / trong Facebook, Zalo… Hãy mở link này bằng <b>Safari</b> để cài được App.</p>
+        </div>
+        <div class="install-steps" id="install-steps-android" hidden>
+          <strong class="install-os">Android (Chrome / Edge / Samsung Internet)</strong>
+          <ol>
+            <li>Nhấn menu <b>⋮</b> ở góc trên bên phải trình duyệt.</li>
+            <li>Chọn <b>“Cài đặt ứng dụng”</b> hoặc <b>“Thêm vào màn hình chính”</b>.</li>
+            <li>Sau khi cài: mở YouTube/TikTok → <b>Chia sẻ</b> → chọn <b>Dịch Phim</b> để dịch ngay.</li>
+          </ol>
+        </div>
+        <p class="help-text">Ứng dụng tự cập nhật bản mới mỗi khi mở, không cần tải lại từ cửa hàng.</p>
+      </div>
+      <div class="modal-foot">
+        <span></span>
+        <div class="modal-foot-right">
+          <button type="button" class="btn btn-primary" id="install-guide-ok">Đã hiểu</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Thông báo có phiên bản App mới -->
+  <div class="pwa-update-toast" id="pwa-update-toast" role="status" hidden>
+    <span>✨ Đã có phiên bản mới của Dịch Phim.</span>
+    <button type="button" class="btn btn-primary" id="pwa-update-btn">Tải lại</button>
+    <button type="button" class="icon-btn" id="pwa-update-dismiss" aria-label="Để sau">✕</button>
+  </div>
 
   <!-- ============ HỘP THOẠI QUẢN TRỊ CHỦ SỞ HỮU (KHOÁ TUYỆT ĐỐI VỚI KHÁCH) ============ -->
   <dialog class="modal" id="config-modal" aria-labelledby="modal-title">

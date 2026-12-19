@@ -41,11 +41,18 @@ def deploy_static(api_url: str, space_repo: str = "dquan169/dichphim") -> str:
         CommitOperationAdd(path_in_repo="app.js", path_or_fileobj=str(fe / "app.js")),
         CommitOperationAdd(path_in_repo="logo.png", path_or_fileobj=str(fe / "logo.png")),
         CommitOperationAdd(path_in_repo="favicon.png", path_or_fileobj=str(fe / "favicon.png")),
+        CommitOperationAdd(path_in_repo="manifest.webmanifest", path_or_fileobj=str(fe / "manifest.webmanifest")),
+        CommitOperationAdd(path_in_repo="sw.js", path_or_fileobj=str(fe / "sw.js")),
         CommitOperationAdd(
             path_in_repo="backend.json",
             path_or_fileobj=io.BytesIO(json.dumps({"api": api_url}, indent=2).encode("utf-8")),
         ),
     ]
+    icons_dir = fe / "icons"
+    if icons_dir.is_dir():
+        for icon in sorted(icons_dir.iterdir()):
+            if icon.is_file():
+                ops.append(CommitOperationAdd(path_in_repo=f"icons/{icon.name}", path_or_fileobj=str(icon)))
     api.create_commit(repo_id=space_repo, repo_type="space", operations=ops, commit_message="Sync Dịch Phim Live")
     info = api.space_info(space_repo)
     return getattr(info, "host", "https://dquan169-dichphim.static.hf.space")

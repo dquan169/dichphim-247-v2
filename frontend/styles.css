@@ -1457,3 +1457,41 @@ html[data-theme="noel2027"] .drawer-theme-row .theme-chip[data-theme-val="noel20
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .festive-canvas, .aurora-wash, .santa-sleigh { display: none !important; }
 }
+
+/* ---------- PWA: nút Cài App, hướng dẫn cài iPhone/Android, thông báo bản mới, chế độ App toàn màn hình ---------- */
+.install-app-btn svg { width: 17px; height: 17px; flex: 0 0 auto; }
+.topbar .install-app-btn { color: var(--accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent) inset; }
+#drawer-install-btn { margin-top: 8px; justify-content: center; }
+.install-guide { max-width: 460px; }
+.install-steps { display: flex; flex-direction: column; gap: 8px; }
+.install-os { font-size: 14px; color: var(--accent); }
+.install-steps ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 1.5; color: var(--text-2); }
+.install-steps b { color: var(--text); }
+.ios-share-ico {
+  display: inline-grid; place-items: center; width: 22px; height: 22px; margin: 0 2px; border-radius: 6px;
+  font-size: 13px; color: hsl(211 100% 62%); background: hsl(211 100% 62% / .14); vertical-align: -4px;
+}
+.pwa-update-toast {
+  position: fixed; z-index: 90; left: 0; right: 0; margin: 0 auto;
+  bottom: max(16px, calc(env(safe-area-inset-bottom) + 10px));
+  width: min(520px, calc(100% - 24px));
+  display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 16px; border-radius: 14px;
+  font-size: 13.5px; font-weight: 600; color: var(--text);
+  background: var(--surface); box-shadow: var(--shadow), 0 0 0 1px var(--line-2) inset;
+  animation: popToast .32s cubic-bezier(.2,.9,.3,1.15) both;
+}
+.pwa-update-toast span { flex: 1 1 auto; min-width: 0; }
+.pwa-update-toast .btn { height: 34px; padding: 0 14px; font-size: 13px; flex: 0 0 auto; }
+.pwa-update-toast .icon-btn { flex: 0 0 auto; }
+
+/* Khi mở dưới dạng App (Thêm vào MH chính): né tai thỏ / Dynamic Island & thanh điều hướng */
+html.is-standalone .topbar {
+  padding-top: max(11px, env(safe-area-inset-top));
+  padding-left: max(12px, env(safe-area-inset-left));
+  padding-right: max(12px, env(safe-area-inset-right));
+}
+html.is-standalone .foot { padding-bottom: max(18px, calc(env(safe-area-inset-bottom) + 10px)); }
+html.is-standalone body { overscroll-behavior-y: none; }
+@media (display-mode: standalone) {
+  .install-app-btn { display: none !important; }
+}
