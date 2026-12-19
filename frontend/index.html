@@ -9,9 +9,9 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;0,800;1,600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <link rel="icon" type="image/png" href="./favicon.png?v=2027ai">
+  <link rel="icon" type="image/png" href="./favicon.png?v=2027aj">
   <!-- PWA: cài web thành App trên iPhone (Safari) & Android (Chrome) -->
-  <link rel="manifest" href="./manifest.webmanifest?v=2027ai">
+  <link rel="manifest" href="./manifest.webmanifest?v=2027aj">
   <meta name="theme-color" content="#070e17">
   <meta name="application-name" content="Dịch Phim">
   <meta name="mobile-web-app-capable" content="yes">
@@ -19,10 +19,10 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="Dịch Phim">
   <meta name="format-detection" content="telephone=no">
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=2027ai">
-  <link rel="stylesheet" href="./styles.css?v=2027ai">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=2027aj">
+  <link rel="stylesheet" href="./styles.css?v=2027aj">
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" defer></script>
-  <script src="./app.js?v=2027ai" defer></script>
+  <script src="./app.js?v=2027aj" defer></script>
 </head>
 <body>
   <!-- Lớp hiệu ứng ánh sáng nền & Canvas hoạt hoạ tương tác theo 3 chủ đề (tắt hoàn toàn khi phát phim / toàn màn hình) -->
@@ -560,7 +560,7 @@
   <header class="topbar">
     <a href="./" class="brand" id="brand-link" aria-label="Quân Học Giỏi – trang chủ">
       <span class="brand-logo-wrap">
-        <img class="brand-mark brand-logo" src="./logo.png?v=2027ai" alt="Logo Đình Quân" width="40" height="40">
+        <img class="brand-mark brand-logo" src="./logo.png?v=2027aj" alt="Logo Đình Quân" width="40" height="40">
         <!-- Mũ Ông Già Noel gắn góc phải logo -->
         <svg class="santa-hat-badge" viewBox="0 0 46 38" aria-hidden="true">
           <defs>
@@ -581,7 +581,7 @@
           <span class="brand-walker-stage" aria-hidden="true">
             <span class="brand-walker-track">
               <span class="brand-walker-mover">
-                <img class="brand-walker-sprite" src="./assets/anxin-walk.webp?v=2027ai" alt="" width="33" height="28" decoding="async">
+                <img class="brand-walker-sprite" src="./assets/anxin-walk.webp?v=2027aj" alt="" width="33" height="28" decoding="async">
               </span>
             </span>
             <span class="brand-walker-bar"></span>
@@ -592,32 +592,10 @@
       </span>
     </a>
     <div class="topbar-right">
-      <div class="sys" id="sys-status" aria-live="polite"></div>
-      <div class="theme-switch" role="group" aria-label="Chọn 3 giao diện: Mặc định, Tết 2027 Việt Nam, Giáng Sinh">
-        <button type="button" class="theme-chip" id="theme-default" data-theme-val="default" title="Giao diện Mặc định trẻ trung năng động kiểu mới">✦ Mặc định</button>
-        <button type="button" class="theme-chip" id="theme-tet2027" data-theme-val="tet2027" title="Giao diện Tết 2027 Việt Nam: Hoa mai, câu đối, lì xì, pháo hoa">🧧 Tết 2027</button>
-        <button type="button" class="theme-chip" id="theme-noel2027" data-theme-val="noel2027" title="Giao diện Giáng Sinh hoạt hoạ sinh động: Ông già Noel, tuần lộc, tuyết rơi">🎄 Giáng Sinh</button>
-      </div>
-      <button class="btn btn-ghost btn-icon-label" id="fx-toggle-btn" type="button" aria-pressed="true" title="Bật hoặc tắt hiệu ứng chuyển động nền">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M4.9 6.5l14.2 11M19.1 6.5L4.9 17.5M12 5l2-2m-2 2-2-2m2 16 2 2m-2-2-2 2" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg>
-        <span id="fx-toggle-label">Hiệu ứng</span>
-      </button>
-      <button class="btn btn-ghost eco-btn" id="eco-toggle-btn" type="button" aria-pressed="false" title="Chế độ Tiết kiệm pin & Mát máy: tắt toàn bộ hoạt hoạ/bóng mờ GPU trên điện thoại">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 7H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2Zm4 3v4M11.5 9.5 9 12.5h3L9.5 15.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <span class="hide-xs" id="eco-toggle-label">Mát máy</span>
-      </button>
-      <button class="btn btn-ghost topbar-login-btn" id="open-login-btn" type="button" title="Đăng nhập hoặc tạo tài khoản Google, Facebook">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4.2 4.2 0 1 0-4.2-4.2A4.2 4.2 0 0 0 12 12Zm0 2.2c-4 0-7.5 2-7.5 4.8V20h15v-1c0-2.8-3.5-4.8-7.5-4.8Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <span class="hide-xs" id="topbar-login-label">Đăng nhập</span>
-      </button>
-      <button class="btn btn-ghost install-app-btn" id="install-app-btn" type="button" hidden title="Cài Dịch Phim thành ứng dụng trên điện thoại / máy tính">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0-4-4m4 4 4-4M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <span class="hide-xs">Cài App</span>
-      </button>
-      <button class="btn btn-ghost" id="new-btn" type="button" hidden>Dịch video khác</button>
-      <!-- Menu 3 gạch bên phải: Tài khoản, Lịch sử xem & Thông tin tác giả -->
-      <button class="btn btn-ghost menu-btn" id="menu-btn" type="button" aria-label="Mở menu tài khoản, lịch sử xem và thông tin tác giả" aria-expanded="false" aria-controls="side-drawer">
+      <!-- Menu 3 gạch bên phải: gom gọn toàn bộ tác vụ nhanh, giao diện, tài khoản, lịch sử xem & tác giả -->
+      <button class="btn btn-ghost menu-btn" id="menu-btn" type="button" aria-label="Mở menu tác vụ, giao diện, tài khoản và lịch sử xem" aria-expanded="false" aria-controls="side-drawer">
         <span class="menu-avatar" id="menu-user-dot" aria-hidden="true">K</span>
+        <span class="menu-btn-label">Menu</span>
         <svg class="hamburger-icon" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M4 6.5h16M4 12h16M4 17.5h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
         </svg>
@@ -682,11 +660,6 @@
         </div>
         <div class="season-pill-row">
           <span class="season-tagline" id="season-badge">Rạp Phim AI Thế Hệ Mới · 41 Giọng Dịch CapCut Khớp Khẩu Hình</span>
-          <div class="mobile-theme-switch" role="group" aria-label="Đổi 3 giao diện trên di động">
-            <button type="button" class="theme-chip" data-theme-val="default">✦ Mặc định</button>
-            <button type="button" class="theme-chip" data-theme-val="tet2027">🧧 Tết 2027</button>
-            <button type="button" class="theme-chip" data-theme-val="noel2027">🎄 Giáng Sinh</button>
-          </div>
         </div>
       </div>
 
@@ -732,7 +705,7 @@
           <div class="upload-progress-stage">
             <div class="progress-runner-layer" aria-hidden="true">
               <div class="progress-panda-mover" id="upload-panda-mover">
-                <img class="progress-panda-sprite" src="./assets/gautruc-run.webp?v=2027ai" alt="" width="38" height="44" decoding="async">
+                <img class="progress-panda-sprite" src="./assets/gautruc-run.webp?v=2027aj" alt="" width="38" height="44" decoding="async">
               </div>
             </div>
             <div class="upload-progress-track"><i id="upload-progress-bar"></i></div>
@@ -995,7 +968,7 @@
             <div class="progress-stage" id="status-progress">
               <div class="progress-runner-layer" aria-hidden="true">
                 <div class="progress-panda-mover" id="status-panda-mover">
-                  <img class="progress-panda-sprite" src="./assets/gautruc-run.webp?v=2027ai" alt="" width="43" height="50" decoding="async">
+                  <img class="progress-panda-sprite" src="./assets/gautruc-run.webp?v=2027aj" alt="" width="43" height="50" decoding="async">
                 </div>
               </div>
               <div class="progress-track"><i id="status-bar"></i></div>
@@ -1279,6 +1252,40 @@
       <button type="button" class="icon-btn" id="close-drawer-btn" aria-label="Đóng menu">✕</button>
     </div>
 
+    <!-- Khu vực tác vụ nhanh được gom gọn từ thanh tiêu đề vào Menu -->
+    <div class="drawer-toolbar" aria-label="Tác vụ và giao diện nhanh">
+      <div class="drawer-toolbar-top">
+        <div class="sys" id="sys-status" aria-live="polite"></div>
+        <button class="btn btn-primary drawer-new-btn" id="new-btn" type="button" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m0 0 6 6m-6-6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Dịch video khác</span>
+        </button>
+      </div>
+      <div class="drawer-theme-row" role="group" aria-label="Chọn 3 giao diện trang web">
+        <button type="button" class="theme-chip" id="theme-default" data-theme-val="default" aria-pressed="false">✦ Mặc định</button>
+        <button type="button" class="theme-chip" id="theme-tet2027" data-theme-val="tet2027" aria-pressed="false">🧧 Tết 2027</button>
+        <button type="button" class="theme-chip" id="theme-noel2027" data-theme-val="noel2027" aria-pressed="true">🎄 Giáng Sinh</button>
+      </div>
+      <div class="drawer-actions-grid">
+        <button type="button" class="btn btn-ghost fx-btn" id="fx-toggle-btn" aria-pressed="true" title="Bật / tắt hiệu ứng trang trí theo chủ đề">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l2.1 5.9L20 10l-5.9 2.1L12 18l-2.1-5.9L4 10l5.9-2.1L12 2Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+          <span id="fx-toggle-label">Hiệu ứng</span>
+        </button>
+        <button type="button" class="btn btn-ghost eco-btn" id="eco-toggle-btn" aria-pressed="false" title="Chế độ Mát máy & Tiết kiệm pin">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 7H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2Zm4 3v4M11.5 9.5 9 12.5h3L9.5 15.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span id="eco-toggle-label">Mát máy</span>
+        </button>
+        <button type="button" class="btn btn-ghost" id="open-login-btn" title="Đăng nhập tài khoản để đồng bộ lịch sử xem">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 21a8 8 0 0 0-16 0m8-10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span id="topbar-login-label">Đăng nhập</span>
+        </button>
+        <button type="button" class="btn btn-ghost install-app-btn" id="install-app-btn" hidden title="Cài Dịch Phim như App trên iPhone & Android">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0-4-4m4 4 4-4M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Cài App</span>
+        </button>
+      </div>
+    </div>
+
     <div class="drawer-tabs" role="tablist" aria-label="Mục trong menu">
       <button type="button" role="tab" id="dtab-history" data-dtab="history" aria-selected="true">
         Lịch sử <span class="tab-count" id="history-count-badge">0</span>
@@ -1378,7 +1385,7 @@
       <section class="dpanel" id="dpanel-author" role="tabpanel" aria-labelledby="dtab-author" hidden>
         <div class="author-card">
           <div class="author-crest-wrap">
-            <div class="author-crest"><img src="./logo.png?v=2027ai" alt="Logo Nguyễn Đình Quân"></div>
+            <div class="author-crest"><img src="./logo.png?v=2027aj" alt="Logo Nguyễn Đình Quân"></div>
             <svg class="santa-hat-badge hat-lg" viewBox="0 0 46 38" aria-hidden="true">
               <path d="M5,23 C10,5 25,1 35,12 C38,15 40,20 40,24 C34,19 25,18 22,22 Z" fill="url(#santaHatGrad)" stroke="#8c0c1d" stroke-width="0.8"/>
               <path d="M12,17 C16,10 24,8 31,13" fill="none" stroke="rgba(255,255,255,.38)" stroke-width="1.8" stroke-linecap="round"/>
@@ -1396,23 +1403,10 @@
         </div>
 
         <div class="drawer-quick-block">
-          <span class="field-label">Chọn 3 giao diện trang web</span>
-          <div class="drawer-theme-row">
-            <button type="button" class="theme-chip" data-theme-val="default">✦ Mặc định</button>
-            <button type="button" class="theme-chip" data-theme-val="tet2027">🧧 Tết 2027</button>
-            <button type="button" class="theme-chip" data-theme-val="noel2027">🎄 Giáng Sinh</button>
-          </div>
-          <button type="button" class="btn btn-ghost btn-block eco-btn" id="drawer-eco-btn" aria-pressed="false">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 7H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2Zm4 3v4M11.5 9.5 9 12.5h3L9.5 15.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            <span id="drawer-eco-label">🔋 Chế độ Mát máy / Tiết kiệm pin: Tắt</span>
-          </button>
+          <span class="field-label">Cài đặt quản trị</span>
           <button type="button" class="btn btn-ghost btn-block admin-entry-btn" id="drawer-open-config-btn">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3m-9 0h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
             <span>Quản trị chủ web (Chỉ chủ sở hữu)</span>
-          </button>
-          <button type="button" class="btn btn-primary btn-block install-app-btn" id="drawer-install-btn" hidden>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0-4-4m4 4 4-4M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            <span>📲 Cài Dịch Phim thành App (iPhone &amp; Android)</span>
           </button>
         </div>
       </section>

@@ -3,6 +3,7 @@
 → lưu trạng thái ra đĩa & hỗ trợ đổi giọng thuyết minh trực tiếp khi đang xem.
 """
 import asyncio
+import gc
 import hashlib
 import json
 import logging
@@ -226,6 +227,8 @@ class Job:
             job.voice_generation = int(d.get("voice_generation") or 1)
             job.cues = list(d.get("cues") or [])
             job.segments = list(d.get("segments") or [])
+            for idx in range(min(job.published, len(job.segments))):
+                job.segments[idx]["cues_published"] = True
             job.ready = {i for i in range(job.published)}
             for lg in d.get("logs") or []:
                 job.logs.append(lg)
@@ -255,15 +258,17 @@ class Job:
         return sum(1 for s in self.segments if s["status"] in ("done", "failed"))
 
     def _sync_backpressure(self) -> None:
-        """Tạm dừng ffmpeg trên VOD khi đã cắt trước >=12 đoạn để nhường CPU & RAM cho AI (khớp CONCURRENCY=6)."""
+        """Tạm dừng ffmpeg trên VOD khi đã cắt trước đủ đoạn chờ để nhường CPU & RAM cho AI (tránh tràn RAM 512MB trên Render)."""
         if self.paused or not self.proc or self.proc.returncode is not None or self.info.get("is_live"):
             return
         pending = len(self.segments) - self._done_count()
+        hi = 6 if config._IS_RENDER else 8
+        lo = 3 if config._IS_RENDER else 4
         try:
-            if not self.proc_paused and pending >= 8 and not self.stopped:
+            if not self.proc_paused and pending >= hi and not self.stopped:
                 os.kill(self.proc.pid, signal.SIGSTOP)
                 self.proc_paused = True
-            elif self.proc_paused and (pending <= 4 or self.stopped):
+            elif self.proc_paused and (pending <= lo or self.stopped):
                 os.kill(self.proc.pid, signal.SIGCONT)
                 self.proc_paused = False
         except ProcessLookupError:
@@ -467,7 +472,7 @@ class Job:
         raw_dur = float(info.get("duration") or 0)
         total = min(raw_dur if raw_dur > 0 else 300.0, float(config.MAX_DURATION))
         first_chunk = float(min(10, max(8, self.opts.chunk_seconds)))
-        next_chunk = float(min(28, max(24, self.opts.chunk_seconds + 14)))
+        next_chunk = float(min(18, max(15, self.opts.chunk_seconds + 6)))
 
         if append and self.published > 0:
             self.segments = self.segments[:self.published]
@@ -545,14 +550,6 @@ class Job:
 
                     seg["lines"] = lines
                     for ln in lines:
-                        self.cues.append({
-                            "start": round(base + ln["start"], 2),
-                            "end": round(base + ln["end"], 2),
-                            "text": ln["text"],
-                            "tr": ln["tr"],
-                            "gender": ln["gender"],
-                            "tone": ln["tone"],
-                        })
                         self.context.append(ln)
 
                     opts_snap = JobOptions(**asdict(self.opts))
@@ -931,8 +928,43 @@ class Job:
         self.tasks.add(t)
         t.add_done_callback(self.tasks.discard)
 
+    def _hls_segment_start(self, target_idx: int) -> float:
+        """Tính chính xác mốc bắt đầu trên trục thời gian trình phát HLS (khớp 100% với video.currentTime & segments_audio)."""
+        if target_idx < 0 or target_idx >= len(self.segments):
+            return 0.0
+        if self.player_mode == "youtube":
+            return float(self.segments[target_idx]["start"])
+        run_base = 0.0
+        run_v0 = self.segments[0].get("v_start")
+        cum_dur = 0.0
+        for idx in range(target_idx + 1):
+            s = self.segments[idx]
+            if idx > 0 and s.get("discontinuity"):
+                run_base = cum_dur
+                run_v0 = s.get("v_start")
+            if idx == target_idx:
+                if run_v0 is not None and s.get("v_start") is not None:
+                    return run_base + max(0.0, float(s["v_start"]) - float(run_v0))
+                return float(s["start"])
+            cum_dur += float(s["duration"])
+        return float(self.segments[target_idx]["start"])
+
     def _publish(self) -> None:
         while self.published in self.ready:
+            idx = self.published
+            seg = self.segments[idx]
+            if not seg.get("cues_published"):
+                seg["cues_published"] = True
+                base_hls = self._hls_segment_start(idx)
+                for ln in seg.get("lines") or []:
+                    self.cues.append({
+                        "start": round(base_hls + float(ln["start"]), 2),
+                        "end": round(base_hls + float(ln["end"]), 2),
+                        "text": ln["text"],
+                        "tr": ln["tr"],
+                        "gender": ln["gender"],
+                        "tone": ln["tone"],
+                    })
             self.published += 1
         self.write_playlist()
         self.save_snapshot(force=(self.published <= 2))
@@ -972,10 +1004,10 @@ class Job:
         async def synth(k: int, ln: dict):
             nxt = lines[k + 1]["start"] if k + 1 < len(lines) else dur
             orig_dur = max(0.32, ln["end"] - ln["start"])
-            gap_to_next = max(0.32, nxt - ln["start"] - 0.03)
-            # Khớp sát khẩu hình: không kéo dài tràn sang khoảng lặng sau khi nhân vật đã khép miệng
-            lip_pad = 0.20 if opts_snapshot.dub_speed < 0.96 else 0.10
-            avail = min(gap_to_next, max(orig_dur + lip_pad, orig_dur * 1.06))
+            gap_to_next = max(0.32, nxt - ln["start"] - 0.02)
+            # Khớp sát khẩu hình: không kéo dài tràn sang câu sau để không đẩy dồn trễ cả đoạn
+            lip_pad = 0.16 if opts_snapshot.dub_speed < 0.96 else 0.07
+            avail = min(gap_to_next, max(orig_dur + lip_pad, orig_dur * 1.04))
             v, base_pitch, base_rate, _, ai_fx = line_profiles[k]
             bv_speaker = tts.pick_bv_speaker(
                 opts_snapshot.voice,
@@ -1021,12 +1053,12 @@ class Job:
             if pcm is None or len(pcm) == 0:
                 continue
             dubbed_count += 1
-            # Khớp sát mốc mở khẩu hình thực tế (chỉ bù tối đa 10ms độ dốc fade-in thay vì sớm 50ms)
-            lead_start = max(0.0, float(lines[k]["start"]) - 0.01) if lines[k]["start"] >= 0.015 else float(lines[k]["start"])
+            # Bù sớm 60ms (khớp độ trễ phát âm & mở loa WebAudio) để tiếng thuyết minh chạm tai đúng lúc nhân vật mở miệng!
+            lead_start = max(0.0, float(lines[k]["start"]) - 0.06) if lines[k]["start"] >= 0.06 else float(lines[k]["start"])
             off = int(lead_start * VSR)
             if off < cursor:
-                # Khống chế trễ dồn tối đa 60ms kèm crossfade êm để giữ chặt khẩu hình các câu nối tiếp
-                shifted = min(cursor, off + int(0.06 * VSR))
+                # Khống chế trễ dồn tối đa 30ms kèm crossfade êm để không bao giờ bị kéo chậm dây chuyền các câu kế tiếp
+                shifted = min(cursor, off + int(0.03 * VSR))
                 if shifted < cursor:
                     ov = cursor - shifted
                     w = np.linspace(1.0, 0.0, ov, dtype=np.float32)
@@ -1040,7 +1072,7 @@ class Job:
                 if end - off < len(pcm):
                     clip = media.fade_out(clip.copy(), seconds=0.04, sr=VSR)
                 voice[off:end] += clip * (dyn * t_scale)
-                cursor = end + int(0.01 * VSR)
+                cursor = end + int(0.008 * VSR)
 
         if dubbed_count > 0:
             if shared_fx:
@@ -1201,10 +1233,12 @@ class Job:
             self.processed_seconds += seg["duration"]
             self.ready.add(i)
             self._publish()
+            if config._IS_RENDER and (i + 1) % 8 == 0:
+                gc.collect()
 
     async def _process_inner(self, seg: dict, raw, out) -> int:
         i = seg["index"]
-        dur, base = seg["duration"], seg["start"]
+        dur = seg["duration"]
         opts_snap = JobOptions(**asdict(self.opts))
         gen = self.voice_generation
 
@@ -1212,14 +1246,21 @@ class Job:
             opts_snap.engine == "auto" and bool(config.get_gemini_key()) and not translator.gemini_in_cooldown()
         )
 
-        # Đọc 1 lượt duy nhất bằng PyAV: lấy v_start/a_start + giải mã PCM stereo 44.1k + nén sẵn MP3 16k gửi AI
+        # Đọc 1 lượt duy nhất bằng PyAV: lấy v_start/a_start + giải mã PCM 44.1k & MP3 16k đã căn khớp sample-exact theo v_start
         audio, mp3, v_start, a_start = await media.extract_segment_audio(raw, need_ai_mp3=use_gemini)
         av_shift = 0.0
-        if a_start is not None and 0.03 < (a_start - v_start) < 6.0 and len(audio) > 0:
-            av_shift = float(a_start - v_start)
-            pad_n = int(round(av_shift * SR))
-            if pad_n > 0:
-                audio = np.concatenate([np.zeros((pad_n, 2), np.float32), audio], axis=0)
+        if a_start is not None and len(audio) > 0:
+            diff = float(a_start - v_start)
+            if 0.015 < diff < 6.0:
+                av_shift = diff
+                pad_n = int(round(diff * SR))
+                if pad_n > 0:
+                    audio = np.concatenate([np.zeros((pad_n, 2), np.float32), audio], axis=0)
+            elif -6.0 < diff < -0.015:
+                av_shift = diff
+                trim_n = int(round((-diff) * SR))
+                if 0 < trim_n < len(audio):
+                    audio = audio[trim_n:].copy()
 
         seg["v_start"] = v_start
         audio_peak = float(np.abs(audio).max()) if len(audio) > 0 else 0.0
@@ -1263,9 +1304,10 @@ class Job:
                     en = min(max(st + 0.28, float(s.get("end", st + 1)) + av_shift), dur)
                     if not tr:
                         continue
-                    # Căn chỉnh mốc mở/khép khẩu hình theo năng lượng khởi phát giọng nói thực tế trong PCM
+                    prev_end = built[-1]["end"] if built else 0.0
+                    # Căn chỉnh mốc mở/khép khẩu hình theo năng lượng khởi phát giọng nói thực tế trong PCM (kéo lùi nếu AI báo trễ)
                     if len(audio) > 0:
-                        st, en = media.align_lip_sync_span(audio, st, en, dur)
+                        st, en = media.align_lip_sync_span(audio, st, en, dur, min_start=prev_end)
                     if built and st < built[-1]["end"]:
                         st = round(min(en - 0.24, built[-1]["end"]), 3)
                         if en - st < 0.24:
@@ -1295,14 +1337,6 @@ class Job:
 
             seg["lines"] = lines
             for ln in lines:
-                self.cues.append({
-                    "start": round(base + ln["start"], 2),
-                    "end": round(base + ln["end"], 2),
-                    "text": ln["text"],
-                    "tr": ln["tr"],
-                    "gender": ln["gender"],
-                    "tone": ln["tone"],
-                })
                 self.context.append(ln)
 
             # Đọc lại tuỳ chọn giọng mới nhất phòng trường hợp người dùng vừa đổi giọng khi đang dịch

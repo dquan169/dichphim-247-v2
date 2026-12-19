@@ -1254,6 +1254,29 @@
     return end;
   }
 
+  function getBufferedAhead() {
+    if (isYtMode()) return 999;
+    const t = getPlayerTime();
+    let hasRanges = false;
+    let bestAhead = 0;
+    try {
+      const bf = el.video.buffered;
+      if (bf && bf.length > 0) {
+        hasRanges = true;
+        for (let i = 0; i < bf.length; i++) {
+          if (t >= bf.start(i) - 0.5 && t <= bf.end(i) + 0.5) {
+            bestAhead = Math.max(bestAhead, bf.end(i) - t);
+          }
+        }
+      }
+    } catch { /* ignore */ }
+    if (hasRanges) return Math.max(0, bestAhead);
+    if (el.video.readyState >= 2 && job) {
+      return Math.max(0, Number(job.published_duration || 0) - t);
+    }
+    return 0;
+  }
+
   function getEffectivePlayerTime() {
     if (pendingSeekTime > 0.5) return pendingSeekTime;
     if (started) {
@@ -3561,6 +3584,7 @@
   let pollSeq = 0;
   let pollStartedAt = 0;
   let consecutiveReal404 = 0;
+  let serverSessionLost = false;
   let createJobInFlight = false;
   let autoResumeAttempts = 0;
   let lastPersistedPubDur = -1;
@@ -3712,12 +3736,16 @@
     pollSeq++;
     pollStartedAt = 0;
     consecutiveReal404 = 0;
+    serverSessionLost = false;
     if (pollAbort) { try { pollAbort.abort(); } catch { /* ignore */ } pollAbort = null; }
     resetPlayer();
     recoveryItem = null;
     autoResumeAttempts = 0;
     lastPersistedPubDur = -1;
     job = data; cues = []; displayCues = []; seenCueKeys = new Set(); started = false; activeIdx = -1; lastStatus = null;
+    el.statDone.textContent = "0:00";
+    el.statSpeed.textContent = "–";
+    el.statBuffer.textContent = "–";
     const jobOffset = getJobTimeOffset(data);
     const origTarget = Math.max(0, Number(resumeTime || 0));
     const localTarget = data.player_mode === "youtube" ? origTarget : Math.max(0, origTarget - jobOffset);
@@ -3762,6 +3790,7 @@
     pollSeq++;
     pollStartedAt = 0;
     consecutiveReal404 = 0;
+    serverSessionLost = false;
     if (pollAbort) { try { pollAbort.abort(); } catch { /* ignore */ } pollAbort = null; }
     pollInFlight = false;
     resetPlayer();
@@ -3793,10 +3822,100 @@
     });
   }
 
+  let lostResumeInFlight = false;
+  async function resumeLostServerSession(mySeq = null, opts = {}) {
+    if (!job || createJobInFlight || uploadInFlight || lostResumeInFlight) return;
+    lostResumeInFlight = true;
+    try {
+      await resumeLostServerSessionInner(mySeq, opts);
+    } finally {
+      lostResumeInFlight = false;
+    }
+  }
+
+  async function resumeLostServerSessionInner(mySeq = null, { force = false } = {}) {
+    if (!job) return;
+    const prevSnap = loadActiveJobSnapshot();
+    const isSameJobSnap = Boolean(prevSnap && prevSnap.id === job.id);
+    const origTime = Math.max(
+      getEffectiveOriginalTime(),
+      getJobTimeOffset(job) + Math.max(0, lastKnownPlayerTime || 0),
+      isSameJobSnap ? Number(prevSnap.last_time || 0) : 0
+    );
+    const wasPaused = Boolean(
+      pendingResumePaused
+      || (started && !isPlayerPlaying() && !waitingForBuffer)
+      || (isSameJobSnap && prevSnap.was_paused && !started)
+    );
+    const snap = {
+      ...(prevSnap || {}),
+      id: job.id,
+      job_id: job.id,
+      url: job.url,
+      title: job.info?.title || job.url,
+      title_tr: job.info?.title_tr || null,
+      thumbnail: job.info?.thumbnail || null,
+      extractor: job.info?.extractor || "Web",
+      target_lang: job.options?.target_lang || settings.target_lang || "vi",
+      last_time: Number(origTime.toFixed(1)),
+      time_offset: getJobTimeOffset(job),
+      published_duration: Number(getOriginalPublishedDuration(job).toFixed(1)),
+      status: job.status,
+      was_paused: wasPaused,
+      want_translating: job.status !== "done",
+      options: job.options || null,
+      updated_at: Date.now() / 1000,
+    };
+    saveActiveJobEntry(snap);
+    upsertLocalHistory(snap);
+
+    if (snap.url && !isUploadUrl(snap.url)) {
+      const matched = await tryFindServerJobForUrl(snap.url, snap.target_lang, origTime);
+      if (mySeq !== null && mySeq !== pollSeq) return;
+      if (matched) {
+        const readyJob = (matched.status === "stopped" && matched.published > 0)
+          ? await tryContinueStoppedServerJob(matched)
+          : matched;
+        if (mySeq !== null && mySeq !== pollSeq) return;
+        serverSessionLost = false;
+        openJob(readyJob, { resumeTime: origTime, startPaused: wasPaused });
+        return;
+      }
+    }
+
+    if (snap.url && !isUploadUrl(snap.url) && (force || autoResumeAttempts < 2)) {
+      autoResumeAttempts++;
+      const startAt = origTime > 5 ? Math.max(0, origTime - 3) : 0;
+      serverSessionLost = false;
+      job = null;
+      recoveryItem = snap;
+      enterWatchPlaceholder(
+        snap,
+        origTime > 2
+          ? `Đang nối tiếp đúng đoạn ${fmt(origTime)}…`
+          : "Máy chủ vừa khởi động lại — đang tự dịch tiếp…",
+        "Không dịch lại từ đầu — hệ thống đang dịch tiếp từ đúng đoạn bạn đang xem."
+      );
+      createJob(snap.url, {
+        resumeTime: origTime,
+        startAt,
+        startPaused: wasPaused,
+        savedOptions: snap.options,
+        title: snap.title,
+        title_tr: snap.title_tr,
+        thumbnail: snap.thumbnail,
+        extractor: snap.extractor,
+        silentResume: true,
+      });
+    } else {
+      openRecoveryView(snap);
+    }
+  }
+
   let lastSubMetaKey = "";
   async function poll() {
     clearTimeout(pollTimer);
-    if (!job || pollInFlight) return;
+    if (!job || pollInFlight || serverSessionLost) return;
     pollInFlight = true;
     const mySeq = ++pollSeq;
     pollStartedAt = Date.now();
@@ -3819,84 +3938,22 @@
           if (isHfStaticHost()) resolveApiBase(true).catch(() => {});
         } else {
           consecutiveReal404++;
-          // Xác nhận 2 lần 404 JSON liên tiếp từ backend trước khi kết luận máy chủ đã khởi động lại
-          if (consecutiveReal404 < 2) {
+          // Xác nhận 3 lần 404 JSON liên tiếp (~5.4s) từ backend trước khi kết luận máy chủ đã khởi động lại
+          if (consecutiveReal404 < 3) {
             hadTransientErr = true;
           } else {
             consecutiveReal404 = 0;
-            const prevSnap = loadActiveJobSnapshot();
-            const isSameJobSnap = Boolean(prevSnap && prevSnap.id === job.id);
-            const origTime = Math.max(
-              getEffectiveOriginalTime(),
-              isSameJobSnap ? Number(prevSnap.last_time || 0) : 0
-            );
-            const wasPaused = Boolean(
-              pendingResumePaused
-              || (started && !isPlayerPlaying() && !waitingForBuffer)
-              || (isSameJobSnap && prevSnap.was_paused && !started)
-            );
-            const snap = {
-              ...(prevSnap || {}),
-              id: job.id,
-              job_id: job.id,
-              url: job.url,
-              title: job.info?.title || job.url,
-              title_tr: job.info?.title_tr || null,
-              thumbnail: job.info?.thumbnail || null,
-              extractor: job.info?.extractor || "Web",
-              target_lang: job.options?.target_lang || settings.target_lang || "vi",
-              last_time: Number(origTime.toFixed(1)),
-              time_offset: getJobTimeOffset(job),
-              published_duration: Number(getOriginalPublishedDuration(job).toFixed(1)),
-              status: job.status,
-              was_paused: wasPaused,
-              want_translating: job.status !== "done",
-              options: job.options || null,
-              updated_at: Date.now() / 1000,
-            };
-            saveActiveJobEntry(snap);
-            upsertLocalHistory(snap);
-
-            // Trước khi tạo phiên mới: kiểm tra xem máy chủ đã có phiên đang dịch cho đúng link này chưa
-            if (snap.url && !isUploadUrl(snap.url)) {
-              const matched = await tryFindServerJobForUrl(snap.url, snap.target_lang, origTime);
-              if (mySeq !== pollSeq) return;
-              if (matched) {
-                const readyJob = (matched.status === "stopped" && matched.published > 0)
-                  ? await tryContinueStoppedServerJob(matched)
-                  : matched;
-                if (mySeq !== pollSeq) return;
-                openJob(readyJob, { resumeTime: origTime, startPaused: wasPaused });
-                return;
-              }
+            // Nếu người dùng ĐANG XEM phần video đã nạp sẵn trong bộ đệm trình duyệt (>2.5s đệm):
+            // KHÔNG ĐƯỢC phá ngang trình phát đẩy về "Đang lấy link video…" — cứ cho xem hết đoạn đệm rồi mới tự nối tiếp đúng mốc!
+            const ahead = started ? getBufferedAhead() : 0;
+            if (started && ahead > 2.5) {
+              serverSessionLost = true;
+              persistActiveJob(false);
+              job.status = "stopped";
+              syncStopResumeBtn();
+              return;
             }
-
-            if (snap.url && !isUploadUrl(snap.url) && autoResumeAttempts < 2) {
-              autoResumeAttempts++;
-              const startAt = origTime > 5 ? Math.max(0, origTime - 3) : 0;
-              job = null;
-              recoveryItem = snap;
-              enterWatchPlaceholder(
-                snap,
-                origTime > 2
-                  ? `Đang nối tiếp đúng đoạn ${fmt(origTime)}…`
-                  : "Máy chủ vừa khởi động lại — đang tự dịch tiếp…",
-                "Không dịch lại từ đầu — hệ thống đang dịch tiếp từ đúng đoạn bạn đang xem."
-              );
-              createJob(snap.url, {
-                resumeTime: origTime,
-                startAt,
-                startPaused: wasPaused,
-                savedOptions: snap.options,
-                title: snap.title,
-                title_tr: snap.title_tr,
-                thumbnail: snap.thumbnail,
-                extractor: snap.extractor,
-                silentResume: true,
-              });
-            } else {
-              openRecoveryView(snap);
-            }
+            await resumeLostServerSession(mySeq, { force: false });
             return;
           }
         }
@@ -3904,6 +3961,7 @@
         throw new Error(`HTTP ${res.status}`);
       } else if (res.ok) {
         consecutiveReal404 = 0;
+        serverSessionLost = false;
         const d = await res.json();
         if (mySeq !== pollSeq || !job || job.id !== reqJobId) return;
         update(d);
@@ -3927,9 +3985,9 @@
         pollInFlight = false;
       }
     }
-    if (mySeq === pollSeq && job && job.id === reqJobId && (["resolving", "processing"].includes(job.status) || job.redubbing)) {
+    if (mySeq === pollSeq && !serverSessionLost && job && job.id === reqJobId && (["resolving", "processing"].includes(job.status) || job.redubbing)) {
       // Thăm dò thích ứng: siêu nhanh (450ms) lúc chờ đoạn đầu để phát ngay, giãn dần 1.8s–5s khi đã có bộ đệm
-      let nextMs = hadTransientErr ? (consecutiveReal404 > 0 ? 1500 : 3000) : (started ? 1100 : 450);
+      let nextMs = hadTransientErr ? (consecutiveReal404 > 0 ? 1800 : 3000) : (started ? 1100 : 450);
       if (!hadTransientErr) {
         if (job.redubbing) {
           nextMs = 650;
@@ -4209,6 +4267,7 @@
       if (!isVoice && map.get(segIdx) instanceof AudioBuffer) return;
     }
 
+    if (serverSessionLost) return;
     const ctx = ensureAudioContext(false);
     if (!ctx) return;
     loadingStems.add(stemKey);
@@ -4347,7 +4406,7 @@
       if (loadedKey !== wantedKey) {
         fetchStemBuffer(job.id, "voice", segMeta.i, voiceBuffers, Number(segMeta.v || 1), segMeta.vf || "");
       }
-      const driftLim = isYtMode() ? 0.28 : 0.22;
+      const driftLim = isYtMode() ? 0.20 : 0.15;
       const expectedT = activeVoiceVideoAnchor + (audioCtx.currentTime - activeVoiceCtxStart) * rate;
       const drifted = activeVoiceNode && Math.abs(expectedT - t) > driftLim && (nowPerf - lastDriftResyncAt > 1500);
       const keySwapped = Boolean(loadedKey && activeVoiceKey !== loadedKey);
@@ -4506,6 +4565,10 @@
 
   function pauseForBufferWait() {
     if (!job || !started) return;
+    if (serverSessionLost) {
+      resumeLostServerSession(null, { force: false });
+      return;
+    }
     if (!["processing", "resolving"].includes(job.status)) return;
     if (waitingForBuffer) return;
     stopStemNodes();
@@ -4665,11 +4728,16 @@
       hls.on(Hls.Events.ERROR, (_, data) => {
         if (!data.fatal) return;
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          if (serverSessionLost && getBufferedAhead() < 1.5) {
+            resumeLostServerSession(null, { force: false });
+            return;
+          }
           setTimeout(() => {
-            if (!hls) return;
-            if (!manifestParsed || data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR || data.details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT) {
+            if (!hls || serverSessionLost) return;
+            if (!manifestParsed) {
               hls.loadSource(src);
             } else {
+              // Đã phát rồi thì CHỈ gọi startLoad() để nạp nối tiếp đúng mốc hiện tại — tuyệt đối không gọi loadSource() đẩy về 0:00!
               hls.startLoad();
             }
           }, 1200);
@@ -4882,6 +4950,10 @@
   el.video.addEventListener("ratechange", () => syncDualAudio(true));
   el.video.addEventListener("ended", () => {
     stopStemNodes();
+    if (job && started && !isYtMode() && serverSessionLost) {
+      resumeLostServerSession(null, { force: false });
+      return;
+    }
     if (job && started && !isYtMode() && ["processing", "resolving"].includes(job.status)) {
       // Đã xem chạm mép đoạn vừa dịch xong → dừng gọn ngay khung hình hiện tại & tự chạy tiếp khi có đoạn mới (vẫn tua ngược lại thoải mái!)
       pauseForBufferWait();
@@ -4893,6 +4965,10 @@
   });
   el.video.addEventListener("error", () => {
     if (!job || !started || isYtMode()) return;
+    if (serverSessionLost) {
+      resumeLostServerSession(null, { force: false });
+      return;
+    }
     if (usingNativeHls && el.video.src) {
       // Tự thử nạp lại luồng HLS 1 lần nếu Safari vừa gặp lỗi tạm thời (giữ nguyên mốc & trạng thái dừng)
       const wasPaused = Boolean(el.video.paused || pendingResumePaused);
@@ -4923,6 +4999,10 @@
   el.video.addEventListener("waiting", () => {
     stopStemNodes();
     if (!job || !started || isYtMode()) return;
+    if (serverSessionLost) {
+      if (getBufferedAhead() < 1.5) resumeLostServerSession(null, { force: false });
+      return;
+    }
     const ahead = Number(job.published_duration || 0) - el.video.currentTime;
     if (ahead < 1.6 && ["processing", "resolving"].includes(job.status)) {
       // KHÔNG che màn hình đen chặn điều khiển — dừng gọn video tại khung hiện tại để vẫn tua lùi xem lại được và tự phát tiếp khi AI dịch xong!
@@ -4947,13 +5027,22 @@
         if (job && started && !isYtMode() && lastKnownPlayerTime > 2.0) {
           const curNow = Number(el.video.currentTime) || 0;
           if (el.video.readyState === 0 || (curNow < 1.0 && lastKnownPlayerTime > 3.0)) {
-            pendingSeekTime = lastKnownPlayerTime;
-            pendingResumePaused = Boolean(el.video.paused && !waitingForBuffer);
-            if (el.video.readyState === 0) {
-              el.video.src = api(job.playlist);
-              el.video.load();
+            if (serverSessionLost) {
+              resumeLostServerSession(null, { force: false });
             } else {
-              applyPendingSeekIfReady();
+              pendingSeekTime = lastKnownPlayerTime;
+              pendingResumePaused = Boolean(el.video.paused && !waitingForBuffer);
+              if (el.video.readyState === 0) {
+                if (usingNativeHls) {
+                  el.video.src = api(job.playlist);
+                  el.video.load();
+                } else if (hls) {
+                  try { hls.startLoad(lastKnownPlayerTime); } catch { /* ignore */ }
+                  applyPendingSeekIfReady();
+                }
+              } else {
+                applyPendingSeekIfReady();
+              }
             }
           }
         }
@@ -5032,6 +5121,7 @@
     pollSeq++;
     pollStartedAt = 0;
     consecutiveReal404 = 0;
+    serverSessionLost = false;
     if (pollAbort) { try { pollAbort.abort(); } catch { /* ignore */ } pollAbort = null; }
     pollInFlight = false;
     autoResumeAttempts = 0;
@@ -5050,7 +5140,10 @@
     renderHistoryUi();
     loadHealth();
   }
-  el.newBtn.addEventListener("click", goHome);
+  el.newBtn.addEventListener("click", () => {
+    closeDrawer();
+    goHome();
+  });
   el.brand.addEventListener("click", (e) => {
     if (!el.watch.hidden) { e.preventDefault(); goHome(); }
   });
@@ -5110,6 +5203,12 @@
 
     // 2. Đang tạm dừng / đã dừng / lỗi → Tiếp tục dịch nối tiếp ngay từ đoạn đã dịch!
     if (st === "paused" || st === "stopped" || st === "error") {
+      if (serverSessionLost) {
+        el.stop.disabled = true;
+        el.stop.textContent = "Đang tiếp tục…";
+        await resumeLostServerSession(null, { force: true });
+        return;
+      }
       el.stop.disabled = true;
       el.stop.textContent = "Đang tiếp tục…";
       if (st === "paused" || st === "stopped") {
@@ -5488,8 +5587,8 @@
     const cleaned = [];
     const seenNative = new Set();
     for (const c of cues) {
-      const start = Math.max(0, Number(c.start) || 0);
-      const rawEnd = Math.max(start + 0.35, Number(c.end) || (start + 2.5));
+      const start = Math.max(0, (Number(c.start) || 0) - 0.08);
+      const rawEnd = Math.max(start + 0.35, (Number(c.end) || (start + 2.5)) - 0.04);
       const tr = String(c.tr || "").replace(/\s+/g, " ").trim();
       const og = String(c.text || "").replace(/\s+/g, " ").trim();
       const primary = m === "orig" ? og : (tr || og);
@@ -5607,6 +5706,15 @@
     const t = getPlayerTime();
     if (t > 0.2 && pendingSeekTime <= 0.8) lastKnownPlayerTime = t;
 
+    // Nếu phiên server cũ đã mất trong khi người dùng đang xem nốt đoạn đệm cục bộ:
+    // chỉ tự nối tiếp dịch đúng mốc khi đã xem gần chạm mép bộ đệm (<1.0s)!
+    if (isPlayerPlaying() && serverSessionLost && !isYtMode()) {
+      if (getBufferedAhead() < 1.0 && t > 1.0) {
+        resumeLostServerSession(null, { force: false });
+        return;
+      }
+    }
+
     // Khi đang phát chạm sát mép đoạn AI chưa dịch kịp → chủ động dừng gọn khung hình để người dùng vẫn tua lùi xem lại được và tự phát tiếp ngay khi có đoạn mới
     if (isPlayerPlaying() && ["processing", "resolving"].includes(job.status) && Number(job.published_duration || 0) > 0) {
       const aheadNow = Number(job.published_duration || 0) - t;
@@ -5616,7 +5724,8 @@
       }
     }
 
-    const i = findDisplayCue(t);
+    // Bù +80ms độ trễ nhận thức thị giác để chữ phụ đề lên khớp ngay khi nhân vật mở miệng
+    const i = findDisplayCue(t + 0.08);
     const key = `${i}|${settings.sub_mode}`;
     if (key !== lastCueKey) {
       lastCueKey = key;
@@ -5626,7 +5735,7 @@
       setLine(el.subOrig, c && (m === "both" || m === "orig") ? c.text : "");
       highlight(c ? c.origIdx : -1);
     }
-    if (now - lastAudioSyncCheck > 160) {
+    if (now - lastAudioSyncCheck > 60) {
       lastAudioSyncCheck = now;
       syncDualAudio(false);
     }
@@ -5635,7 +5744,7 @@
       el.statBuffer.textContent = fmt(Math.max(0, job.published_duration - t));
       prefetchAudioStems();
     }
-    if (now - lastHistoryTick > 5000 && isPlayerPlaying()) {
+    if (now - lastHistoryTick > 2000 && isPlayerPlaying()) {
       lastHistoryTick = now;
       persistActiveJob(true);
     }
@@ -5644,8 +5753,8 @@
   function startPlaybackLoop() {
     if (playbackTimer) return;
     syncPlaybackStep();
-    // 5Hz (200ms) chỉ chạy khi video ĐANG PHÁT thay vì 60–120Hz requestAnimationFrame liên tục → giảm >95% tải CPU/pin trên điện thoại!
-    playbackTimer = setInterval(syncPlaybackStep, 200);
+    // ~16Hz (60ms) chỉ chạy khi video ĐANG PHÁT: chữ sub & giọng dịch bám sát khẩu hình (<60ms) mà vẫn cực nhẹ pin!
+    playbackTimer = setInterval(syncPlaybackStep, 60);
   }
 
   function stopPlaybackLoop() {
@@ -5768,6 +5877,7 @@
     function closeGuide() { if (guide?.open) guide.close(); else guide?.removeAttribute("open"); }
 
     async function install() {
+      try { closeDrawer(); } catch { /* ignore */ }
       if (deferredPrompt) {
         const p = deferredPrompt;
         deferredPrompt = null;
@@ -6068,6 +6178,10 @@
     if (job && started && !isYtMode()) {
       const evicted = el.video.readyState === 0 || (lastKnownPlayerTime > 2.5 && el.video.currentTime < 1.0 && el.video.paused);
       if (evicted && lastKnownPlayerTime > 1.2) {
+        if (serverSessionLost) {
+          resumeLostServerSession(null, { force: false });
+          return;
+        }
         pendingSeekTime = lastKnownPlayerTime;
         if (el.video.paused) pendingResumePaused = true;
         if (usingNativeHls) {
@@ -6085,7 +6199,7 @@
     resolveApiBase().then(() => {
       loadHealth();
       if (createJobInFlight || uploadInFlight || restoreInFlight) return;
-      if (job && (["resolving", "processing", "paused"].includes(job.status) || job.redubbing)) {
+      if (job && !serverSessionLost && (["resolving", "processing", "paused"].includes(job.status) || job.redubbing)) {
         // Chỉ huỷ poll cũ nếu thực sự đã bị treo quá 4 giây ở nền; không cắt ngang poll mới khoẻ mạnh!
         const stalePoll = pollInFlight && pollStartedAt > 0 && (Date.now() - pollStartedAt) > 4000;
         if (stalePoll) {

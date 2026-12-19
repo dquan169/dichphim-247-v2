@@ -157,18 +157,18 @@ def can_stream_copy_video(streams: list[dict]) -> bool:
 
 
 def steady_chunk_seconds(chunk: int, is_live: bool = False) -> int:
-    """Độ dài đoạn ổn định sau giai đoạn khởi phát nhanh (giảm ~33% số lần gọi AI trên video dài mà vẫn nhẹ RAM)."""
+    """Độ dài đoạn ổn định sau giai đoạn khởi phát nhanh (12s giúp mốc thời gian Gemini chuẩn xác, không bị trễ ở nửa cuối đoạn và cực nhẹ RAM)."""
     c = int(min(30, max(6, chunk)))
     if is_live:
         return c
     if c <= 12:
-        return 15
+        return 12
     return c
 
 
 def build_adaptive_segment_times(chunk: int, max_duration: float | None = None) -> str:
-    """Phân đoạn thích ứng cho VOD: đoạn 1 ngắn 8s để phát ngay tức thì, đoạn 2 dài 12s giữ đệm,
-    từ đoạn 3 trở đi dài 15s (hoặc theo tuỳ chọn người dùng) giúp giảm mạnh số lượt gọi AI mà vẫn an toàn RAM trên Render.
+    """Phân đoạn thích ứng cho VOD: đoạn 1 ngắn 8s để phát ngay tức thì, từ đoạn 2 trở đi dài 12s
+    (hoặc theo tuỳ chọn người dùng) giúp vừa nhanh vừa giữ mốc phụ đề/thuyết minh bám sát khẩu hình.
     """
     c = int(min(30, max(6, chunk)))
     first = min(8, c)
@@ -411,16 +411,13 @@ def _pyav_stream_start_times_sync(path: Path) -> tuple[float, float | None]:
 
 
 def _pyav_extract_segment_audio_sync(raw_ts: Path, need_ai_mp3: bool = True) -> tuple[np.ndarray, bytes, float, float | None]:
-    """Đọc 1 lượt duy nhất bằng PyAV in-process: lấy (v_start, a_start) + giải mã 44.1kHz stereo PCM
-    + nén sẵn 16kHz mono 32k MP3 gửi Gemini — thay thế 3 tiến trình (ffprobe + 2x ffmpeg), nhanh gấp ~4.7 lần!
+    """Đọc 1 lượt duy nhất bằng PyAV in-process: lấy (v_start, a_start), giải mã 44.1kHz stereo PCM
+    và căn khớp chính xác mẫu âm thanh theo v_start (cắt bỏ phần audio thừa trước khung hình đầu hoặc đệm lặng nếu audio đến sau),
+    rồi nén MP3 16kHz gửi Gemini từ chính tín hiệu đã đồng bộ → triệt tiêu hoàn toàn độ trễ chữ sub & giọng dịch!
     """
     v_start = 0.0
     a_start: float | None = None
     pcm_chunks: list[np.ndarray] = []
-    out_buf = io.BytesIO() if need_ai_mp3 else None
-    out_c = None
-    out_s = None
-    res_16 = None
 
     with av.open(str(raw_ts)) as c:
         a_stream = None
@@ -435,42 +432,39 @@ def _pyav_extract_segment_audio_sync(raw_ts: Path, need_ai_mp3: bool = True) -> 
             return np.zeros((0, 2), np.float32), b"", v_start, None
 
         res_44 = av.AudioResampler(format="flt", layout="stereo", rate=SR)
-        if need_ai_mp3 and out_buf is not None:
-            res_16 = av.AudioResampler(format="s16p", layout="mono", rate=16000)
-            out_c = av.open(out_buf, mode="w", format="mp3")
-            out_s = out_c.add_stream("libmp3lame", rate=16000)
-            out_s.layout = "mono"
-            out_s.bit_rate = 32000
-            out_s.options = {"compression_level": "7"}
-
-        try:
-            for frame in c.decode(a_stream):
-                for rf in res_44.resample(frame):
-                    raw_b = bytes(rf.planes[0])[: rf.samples * 8]
-                    if raw_b:
-                        pcm_chunks.append(np.frombuffer(raw_b, dtype=np.float32).reshape(-1, 2).copy())
-                if res_16 is not None and out_s is not None and out_c is not None:
-                    for rf16 in res_16.resample(frame):
-                        rf16.pts = None
-                        for pkt in out_s.encode(rf16):
-                            out_c.mux(pkt)
-            for rf in res_44.resample(None):
+        for frame in c.decode(a_stream):
+            if a_start is None and frame.pts is not None and a_stream.time_base is not None:
+                a_start = float(frame.pts * a_stream.time_base)
+            for rf in res_44.resample(frame):
                 raw_b = bytes(rf.planes[0])[: rf.samples * 8]
                 if raw_b:
                     pcm_chunks.append(np.frombuffer(raw_b, dtype=np.float32).reshape(-1, 2).copy())
-            if res_16 is not None and out_s is not None and out_c is not None:
-                for rf16 in res_16.resample(None):
-                    rf16.pts = None
-                    for pkt in out_s.encode(rf16):
-                        out_c.mux(pkt)
-                for pkt in out_s.encode(None):
-                    out_c.mux(pkt)
-        finally:
-            if out_c is not None:
-                out_c.close()
+        for rf in res_44.resample(None):
+            raw_b = bytes(rf.planes[0])[: rf.samples * 8]
+            if raw_b:
+                pcm_chunks.append(np.frombuffer(raw_b, dtype=np.float32).reshape(-1, 2).copy())
 
     audio = np.concatenate(pcm_chunks, axis=0) if pcm_chunks else np.zeros((0, 2), np.float32)
-    mp3 = out_buf.getvalue() if out_buf is not None else b""
+
+    # Căn khớp chặt audio[0] == v_start (cả chiều a_start < v_start do cắt keyframe -c:v copy lẫn chiều a_start > v_start)
+    if a_start is not None and len(audio) > 0:
+        diff = float(a_start - v_start)
+        if -6.0 < diff < -0.015:
+            trim_n = int(round((-diff) * SR))
+            if 0 < trim_n < len(audio):
+                audio = audio[trim_n:].copy()
+        elif 0.015 < diff < 6.0:
+            pad_n = int(round(diff * SR))
+            if pad_n > 0:
+                audio = np.concatenate([np.zeros((pad_n, 2), np.float32), audio], axis=0)
+        a_start = v_start
+
+    mp3 = b""
+    if need_ai_mp3 and len(audio) > 0:
+        mono = (0.5 * (audio[:, 0] + audio[:, 1])).astype(np.float32, copy=False)
+        out_buf = io.BytesIO()
+        _pyav_encode_mp3_sync(mono, out_buf, mono=True, bitrate="32k", src_sr=SR, out_sr=16000)
+        mp3 = out_buf.getvalue()
     return audio, mp3, v_start, a_start
 
 
@@ -890,21 +884,22 @@ async def mux(raw_ts: Path, pcm: np.ndarray, out_ts: Path, start: float | None =
 
 async def mux_silent(raw_ts: Path, duration: float, out_ts: Path, start: float | None = None) -> float:
     """Ghép siêu tốc luồng âm thanh tĩnh siêu nhẹ (16k mono AAC từ anullsrc) vào video -c:v copy:
-    giữ nguyên 100% khung hình & bitrate video gốc, nhẹ băng thông và mở loa chuẩn trên iPhone!
+    giữ nguyên 100% khung hình & bitrate video gốc, tuần tự qua get_cpu_sem để không sinh nhiều tiến trình ffmpeg gây tràn RAM Render!
     """
     if start is None:
         start = await video_start_time(raw_ts)
     dur = max(0.2, float(duration))
-    await run([
-        "ffmpeg", "-v", "error", "-y", "-copyts",
-        "-i", str(raw_ts),
-        "-f", "lavfi", "-t", f"{dur + 0.5:.3f}", "-itsoffset", f"{start:.6f}",
-        "-i", "anullsrc=r=24000:cl=mono",
-        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-        "-c:a", "aac", "-b:a", "16k", "-ac", "1", "-ar", "24000", "-shortest",
-        "-threads", "1",
-        "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", str(out_ts),
-    ])
+    async with get_cpu_sem():
+        await run([
+            "ffmpeg", "-v", "error", "-y", "-copyts",
+            "-i", str(raw_ts),
+            "-f", "lavfi", "-t", f"{dur + 0.5:.3f}", "-itsoffset", f"{start:.6f}",
+            "-i", "anullsrc=r=24000:cl=mono",
+            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+            "-c:a", "aac", "-b:a", "16k", "-ac", "1", "-ar", "24000", "-shortest",
+            "-threads", "1",
+            "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", str(out_ts),
+        ])
     return start
 
 
@@ -922,6 +917,11 @@ def _pyav_encode_mp3_sync(
     out_layout = "mono" if mono else "stereo"
     bps = 4 if in_mono else 8
     arr = np.ascontiguousarray(pcm, dtype=np.float32)
+    # Bù trễ giải mã LAME (529 mẫu ở tần số đầu ra, đo thực tế +33ms @16kHz): bỏ đúng lượng mẫu đầu tương ứng
+    # để sau khi giải mã, mốc thời gian MP3 trùng khít mẫu PCM gốc (chữ sub & giọng dịch không bị trễ).
+    lame_skip = int(round(529 * src_sr / max(1, out_sr)))
+    if len(arr) > lame_skip * 4:
+        arr = np.ascontiguousarray(arr[lame_skip:])
     if len(arr) == 0:
         arr = np.zeros((1152,) if in_mono else (1152, 2), dtype=np.float32)
     raw_in = arr.tobytes()
@@ -1101,19 +1101,29 @@ def duck(audio: np.ndarray, spans: list[tuple[float, float]], level: float = 0.2
     return audio * env[:, None]
 
 
-def align_lip_sync_span(audio: np.ndarray, start: float, end: float, dur: float) -> tuple[float, float]:
+def align_lip_sync_span(
+    audio: np.ndarray,
+    start: float,
+    end: float,
+    dur: float,
+    *,
+    min_start: float = 0.0,
+) -> tuple[float, float]:
     """Căn chỉnh mốc mở/đóng khẩu hình [start, end] theo năng lượng khởi phát giọng nói thực tế trong PCM.
-    Loại bỏ khoảng lặng thừa ở đầu/cuối mốc AI trả về (tối đa ±0.22s) để giọng thuyết minh khớp sát khẩu hình.
+    Hỗ trợ kéo lùi tối đa -0.45s khi mốc AI bị trễ so với câu thoại gốc (đồng thời không đè sang câu trước)
+    và cắt bỏ khoảng lặng thừa ở hai đầu để cả chữ sub lẫn giọng dịch khớp chặt khẩu hình.
     """
-    st = max(0.0, min(float(start), dur))
+    floor_st = max(0.0, min(float(min_start or 0.0), max(0.0, dur - 0.28)))
+    st = max(floor_st, min(float(start), dur))
     en = max(st + 0.28, min(float(end), dur))
     if audio is None or len(audio) < int(0.1 * SR):
         return round(st, 3), round(en, 3)
 
     n = len(audio)
-    pad = 0.08
-    w0 = max(0, int((st - pad) * SR))
-    w1 = min(n, int((en + pad) * SR))
+    pad_back = 0.45
+    pad_fwd = 0.18
+    w0 = max(int(floor_st * SR), int((st - pad_back) * SR))
+    w1 = min(n, int((en + pad_fwd) * SR))
     if w1 - w0 < int(0.12 * SR):
         return round(st, 3), round(en, 3)
 
@@ -1134,18 +1144,38 @@ def align_lip_sync_span(audio: np.ndarray, start: float, end: float, dur: float)
     if pk < 0.008:
         return round(st, 3), round(en, 3)
 
-    # Chỉ tinh chỉnh trong vùng lân cận quanh mốc gốc
-    thresh = max(0.009, pk * 0.16)
-    active = np.where(rms >= thresh)[0]
-    if len(active) == 0:
-        return round(st, 3), round(en, 3)
-
     t_base = w0 / SR
-    det_st = t_base + active[0] * (hop / SR)
-    det_en = t_base + (active[-1] + 1) * (hop / SR)
+    st_idx = int(np.clip(round((st - t_base) / (hop / SR)), 0, n_frames - 1))
+    en_idx = int(np.clip(round((en - t_base) / (hop / SR)), st_idx, n_frames - 1))
 
-    new_st = det_st if abs(det_st - st) <= 0.22 else st
-    new_en = det_en if abs(det_en - en) <= 0.22 else en
-    new_st = max(0.0, min(new_st, dur - 0.28))
+    # Ngưỡng thích ứng theo nền tiếng ồn cục bộ quanh câu thoại
+    noise_floor = float(np.percentile(rms, 15))
+    thresh = max(0.010, noise_floor * 2.1, pk * 0.18)
+
+    # Nếu tại mốc AI trả về người nói ĐANG nói giữa chừng (do AI báo trễ) → lùi ngược tìm đúng điểm mở khẩu hình!
+    if rms[st_idx] >= thresh:
+        k = st_idx
+        while k > 0 and rms[k - 1] >= thresh * 0.72:
+            k -= 1
+        det_st = t_base + k * (hop / SR)
+        new_st = det_st if (st - det_st) <= 0.45 else st
+    else:
+        # Nếu trước mốc AI là khoảng lặng → nhích lên đúng thời điểm phát âm (tối đa +0.20s)
+        sub = np.where(rms[st_idx : min(n_frames, en_idx + 1)] >= thresh)[0]
+        if len(sub) > 0:
+            det_st = t_base + (st_idx + int(sub[0])) * (hop / SR)
+            new_st = det_st if (det_st - st) <= 0.20 else st
+        else:
+            new_st = st
+
+    # Tinh chỉnh điểm kết thúc câu gần en (±0.22s)
+    active_all = np.where(rms[: min(n_frames, en_idx + 12)] >= thresh)[0]
+    if len(active_all) > 0:
+        det_en = t_base + (int(active_all[-1]) + 1) * (hop / SR)
+        new_en = det_en if abs(det_en - en) <= 0.22 else en
+    else:
+        new_en = en
+
+    new_st = max(floor_st, min(new_st, dur - 0.28))
     new_en = max(new_st + 0.28, min(new_en, dur))
     return round(new_st, 3), round(new_en, 3)
