@@ -390,7 +390,7 @@ body.watching-playing .hanging-ornament { animation: none !important; filter: no
 .topbar {
   position: sticky; top: 0; z-index: 20;
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 13px clamp(14px, 3.2vw, 58px);
+  padding: 9px clamp(14px, 3.2vw, 58px) 10px;
   background: color-mix(in srgb, var(--bg) 82%, transparent);
   backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--line);
@@ -401,8 +401,57 @@ body.watching-playing .hanging-ornament { animation: none !important; filter: no
 }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font-family: var(--font-display); font-weight: 800; letter-spacing: -.018em; font-size: 17px; min-width: 0; }
 .brand em { font-style: normal; color: var(--accent); }
-.brand-text { display: flex; flex-direction: column; line-height: 1.15; min-width: 0; }
-.season-mark { font-family: var(--font); font-size: 11px; font-weight: 600; color: var(--pill-text); opacity: .9; letter-spacing: .03em; margin-top: 2px; white-space: nowrap; }
+.brand-text { display: flex; flex-direction: column; line-height: 1.12; min-width: 0; overflow: visible; }
+.brand-title-wrap {
+  position: relative; display: inline-flex; flex-direction: column; align-items: stretch;
+  width: max-content; max-width: 100%;
+  --walker-h: 28px;
+  --walker-w: 33px;
+}
+.brand-walker-stage {
+  position: relative; display: block; width: 100%;
+  height: var(--walker-h);
+  margin-bottom: 2px;
+  pointer-events: none; overflow: visible;
+}
+.brand-walker-track {
+  position: absolute; left: 0; right: 0; bottom: 1.5px;
+  height: var(--walker-h);
+  pointer-events: none; overflow: visible;
+}
+.brand-walker-mover {
+  position: absolute; inset: 0;
+  will-change: transform;
+  animation: brandWalkMove 7.2s linear infinite;
+}
+.brand-walker-sprite {
+  position: absolute; left: 0; bottom: 0;
+  width: var(--walker-w); height: var(--walker-h);
+  display: block; object-fit: contain;
+  transform-origin: center bottom;
+  will-change: transform;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .55));
+  animation: brandWalkFlip 7.2s linear infinite;
+}
+.brand-walker-bar {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  height: 2px; border-radius: 999px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, .94) 0%, #ffe699 38%, var(--accent) 76%, rgba(255, 200, 72, .94) 100%);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.brand-title { display: inline-block; white-space: nowrap; }
+@keyframes brandWalkMove {
+  0%, 1.5% { transform: translateX(0px); }
+  48.5%, 51.5% { transform: translateX(calc(100% - var(--walker-w))); }
+  98.5%, 100% { transform: translateX(0px); }
+}
+@keyframes brandWalkFlip {
+  /* Ảnh gốc anxin-walk.webp đang hướng mặt sang phải: đi sang phải scaleX(1), quay về trái scaleX(-1) */
+  0%, 49.4% { transform: scaleX(1); }
+  50.4%, 99.2% { transform: scaleX(-1); }
+  100% { transform: scaleX(1); }
+}
+.season-mark { font-family: var(--font); font-size: 10.5px; font-weight: 600; color: var(--pill-text); opacity: .9; letter-spacing: .03em; margin-top: 2px; white-space: nowrap; }
 .brand-mark { width: 42px; height: 42px; transition: transform .35s cubic-bezier(.2,.8,.2,1); flex: 0 0 auto; }
 .brand-logo-wrap {
   position: relative; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
@@ -623,6 +672,13 @@ main { position: relative; z-index: 5; flex: 1; width: 100%; max-width: 1440px; 
   width: 100%; display: flex; flex-direction: column; gap: 6px; padding-top: 4px;
 }
 .upload-progress-wrap[hidden] { display: none; }
+.upload-progress-stage {
+  position: relative; width: 100%;
+  --panda-h: 44px; --panda-w: 38px;
+  padding-top: calc(var(--panda-h) - 4px);
+}
+.upload-progress-stage .progress-runner-layer { bottom: 5px; }
+.upload-progress-stage .progress-panda-mover { transition: transform .18s ease-out; }
 .upload-progress-track {
   width: 100%; height: 6px; border-radius: 999px; overflow: hidden;
   background: hsl(0 0% 100% / .10);
@@ -987,9 +1043,77 @@ body.fs-lock .stage {
 .status-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 6px; }
 .status-actions .btn { height: 42px; padding: 0 20px; }
 .player-status.error strong { color: hsl(4 90% 72%); }
-.progress { width: min(320px, 72%); height: 4px; border-radius: 4px; background: hsl(0 0% 100% / .1); overflow: hidden; margin-top: 4px; }
-.progress i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent-2), var(--accent)); border-radius: inherit; transition: width .6s ease; }
-.progress.indeterminate i { width: 35%; animation: indet 1.3s ease-in-out infinite; }
+.progress-stage {
+  position: relative;
+  width: min(340px, 82%);
+  --panda-h: 50px;
+  --panda-w: 43px;
+  padding-top: calc(var(--panda-h) - 4px);
+  margin-top: 2px;
+}
+.progress-stage[hidden] { display: none; }
+.progress-runner-layer {
+  position: absolute;
+  left: 0; right: 0;
+  bottom: 5px;
+  height: var(--panda-h);
+  pointer-events: none;
+  overflow: visible;
+  z-index: 2;
+}
+.progress-panda-mover {
+  position: absolute;
+  inset: 0;
+  will-change: transform;
+  transform: translateX(0px);
+  transition: transform .55s cubic-bezier(.22, 1, .36, 1);
+}
+.progress-panda-sprite {
+  position: absolute;
+  left: 0; bottom: 0;
+  width: var(--panda-w);
+  height: var(--panda-h);
+  display: block;
+  object-fit: contain;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, .62));
+}
+.progress-track {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: hsl(0 0% 100% / .12);
+  box-shadow: 0 0 0 1px hsl(0 0% 100% / .09) inset;
+  overflow: hidden;
+}
+.progress-track i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: linear-gradient(90deg, var(--accent-2), var(--accent), hsl(165 78% 66%));
+  border-radius: inherit;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 55%, transparent);
+  transition: width .55s cubic-bezier(.22, 1, .36, 1);
+}
+.progress-stage.indeterminate .progress-track i {
+  width: 34%;
+  transition: none;
+  animation: pandaIndetBar 2.2s linear infinite;
+}
+.progress-stage.indeterminate .progress-panda-mover {
+  transition: none;
+  animation: pandaIndetRun 2.2s linear infinite;
+}
+@keyframes pandaIndetBar {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+@keyframes pandaIndetRun {
+  0% { transform: translateX(0px); opacity: 0; }
+  8% { opacity: 1; }
+  92% { opacity: 1; }
+  100% { transform: translateX(calc(100% - var(--panda-w))); opacity: 0; }
+}
 .spinner { width: 34px; height: 34px; border-radius: 50%; border: 3px solid hsl(0 0% 100% / .12); border-top-color: var(--accent); animation: spin .9s linear infinite; }
 
 .audio-unlock-pill {
@@ -1608,9 +1732,11 @@ html[data-theme="noel2027"] .drawer-theme-row .theme-chip[data-theme-val="noel20
   .mobile-theme-switch { display: inline-flex; flex-wrap: wrap; justify-content: center; }
 }
 @media (max-width: 760px) {
-  .topbar { padding: 12px 12px; gap: 8px; }
-  .brand { gap: 10px; font-size: 15px; min-width: 0; }
-  .brand-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topbar { padding: 8px 12px 9px; gap: 8px; }
+  .brand { gap: 9px; font-size: 15px; min-width: 0; }
+  .brand-text { white-space: nowrap; overflow: visible; }
+  .brand-title-wrap { --walker-h: 26px; --walker-w: 30px; }
+  .brand-walker-stage { margin-bottom: 1.5px; }
   .brand-mark { width: 38px; height: 38px; }
   .santa-hat-badge { top: -10px; right: -9px; width: 25px; height: 22px; }
   .santa-sleigh svg { width: 248px; height: 54px; }
@@ -1628,9 +1754,12 @@ html[data-theme="noel2027"] .drawer-theme-row .theme-chip[data-theme-val="noel20
     background: hsl(210 36% 100% / .11);
     box-shadow: 0 0 0 1px hsl(210 42% 100% / .20) inset;
   }
-  body.is-watching .topbar { gap: 5px; padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
+  body.is-watching .topbar { gap: 5px; padding-top: 7px; padding-bottom: 8px; padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
   body.is-watching .brand { gap: 6px; font-size: 12.5px; letter-spacing: -.025em; }
-  body.is-watching .brand-mark { width: 32px; height: 32px; }
+  body.is-watching .brand-title-wrap { --walker-h: 24px; --walker-w: 28px; }
+  body.is-watching .brand-walker-stage { margin-bottom: 1px; }
+  body.is-watching .brand-walker-bar { height: 1.75px; }
+  body.is-watching .brand-mark { width: 34px; height: 34px; }
   body.is-watching .santa-hat-badge { top: -8px; right: -7px; width: 21px; height: 18px; }
   body.is-watching .topbar-right { gap: 4px; }
   body.is-watching .topbar .btn { height: 32px; padding: 0 7px; font-size: 11px; }
@@ -1639,6 +1768,10 @@ html[data-theme="noel2027"] .drawer-theme-row .theme-chip[data-theme-val="noel20
   .topbar .menu-btn { padding: 0 10px 0 6px; gap: 6px; }
   .topbar .btn-icon-label { display: none; }
   .hide-xs { display: none; }
+  .player-status { padding: 12px 14px; gap: 6px; }
+  .player-status .spinner { width: 26px; height: 26px; border-width: 2.5px; }
+  .player-status span { font-size: 12.5px; line-height: 1.35; }
+  .progress-stage { width: min(300px, 86%); --panda-h: 44px; --panda-w: 38px; padding-top: 40px; }
   /* Chống iOS Safari tự phóng to trang khi chạm vào ô nhập hoặc chọn dropdown */
   .url-bar input, .text-input, .text-area, .select select { font-size: 16px; }
   .btn-paste span { display: none; }

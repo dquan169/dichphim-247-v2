@@ -54,6 +54,11 @@ def deploy_static(api_url: str, space_repo: str = "dquan169/dichphim") -> str:
         for icon in sorted(icons_dir.iterdir()):
             if icon.is_file():
                 ops.append(CommitOperationAdd(path_in_repo=f"icons/{icon.name}", path_or_fileobj=str(icon)))
+    assets_dir = fe / "assets"
+    if assets_dir.is_dir():
+        for asset in sorted(assets_dir.iterdir()):
+            if asset.is_file():
+                ops.append(CommitOperationAdd(path_in_repo=f"assets/{asset.name}", path_or_fileobj=str(asset)))
     api.create_commit(repo_id=space_repo, repo_type="space", operations=ops, commit_message="Sync Dịch Phim Live")
     info = api.space_info(space_repo)
     return getattr(info, "host", "https://dquan169-dichphim.static.hf.space")

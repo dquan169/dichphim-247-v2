@@ -184,6 +184,7 @@
     uploadInput: $("#upload-file-input"), uploadBtn: $("#upload-file-btn"), uploadLabel: $("#upload-file-label"),
     uploadDropbar: $("#upload-dropbar"), uploadMaxMb: $("#upload-max-mb"),
     uploadProgWrap: $("#upload-progress-wrap"), uploadProgBar: $("#upload-progress-bar"), uploadProgText: $("#upload-progress-text"),
+    uploadPandaMover: $("#upload-panda-mover"),
     hero: $("#hero"), watch: $("#watch"), form: $("#url-form"), input: $("#url-input"), submit: $("#submit-btn"),
     notice: $("#config-notice"), hint: $("#settings-hint"), sys: $("#sys-status"), newBtn: $("#new-btn"),
     openLoginBtn: $("#open-login-btn"), topbarLoginLabel: $("#topbar-login-label"),
@@ -191,6 +192,7 @@
     video: $("#video"), ytHost: $("#yt-player-host"), player: $("#player-wrap"), subOrig: $("#sub-orig"), subTr: $("#sub-tr"), subs: $("#sub-overlay"),
     status: $("#player-status"), statusTitle: $("#status-title"), statusDetail: $("#status-detail"),
     statusSpinner: $("#status-spinner"), statusProgress: $("#status-progress"), statusBar: $("#status-bar"),
+    statusPandaMover: $("#status-panda-mover"),
     playBtn: $("#play-btn"), resumeJobBtn: $("#resume-job-btn"), retryBtn: $("#retry-btn"),
     errUploadBtn: $("#error-upload-btn"), errCookiesBtn: $("#error-cookies-btn"), statusHomeBtn: $("#status-home-btn"),
     audioUnlockBtn: $("#audio-unlock-btn"),
@@ -3379,7 +3381,11 @@
     if (el.submit) el.submit.disabled = busy;
     if (el.uploadDropbar) el.uploadDropbar.classList.toggle("is-uploading", busy);
     if (el.uploadProgWrap) el.uploadProgWrap.hidden = !busy;
-    if (el.uploadProgBar) el.uploadProgBar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    const clamped = Math.max(0, Math.min(100, Number(pct || 0)));
+    if (el.uploadProgBar) el.uploadProgBar.style.width = `${clamped}%`;
+    if (el.uploadPandaMover) {
+      el.uploadPandaMover.style.transform = `translateX(clamp(0px, calc(${clamped.toFixed(2)}% - var(--panda-w) * 0.5), calc(100% - var(--panda-w))))`;
+    }
     if (el.uploadProgText && text) el.uploadProgText.textContent = text;
   }
 
@@ -4092,7 +4098,12 @@
           detail: d.segments_received
             ? `Đã xong ${d.segments_done}${total} đoạn. ${wantPauseMsg}`
             : (isLocal ? "Đang cắt tệp tải lên thành từng phân đoạn ngắn để dịch nhanh" : "Đang tải luồng trực tiếp và cắt thành từng phân đoạn"),
-          progress: d.segments_received ? (d.published + 0.45 * Math.max(0, d.segments_received - d.published)) / NEED_SEGMENTS : null,
+          progress: d.segments_received
+            ? Math.min(
+                0.88,
+                (d.published + 0.28 * Math.min(3, Math.max(0, d.segments_received - d.published)) + (d.segments_done > d.published ? 0.12 : 0)) / NEED_SEGMENTS
+              )
+            : null,
           thumb: info.thumbnail,
         });
       } else if (d.published === 0) {
@@ -4959,7 +4970,16 @@
     el.statusSpinner.hidden = error || play || resume;
     el.statusProgress.hidden = error || play || resume || progress === undefined;
     el.statusProgress.classList.toggle("indeterminate", progress === null);
-    if (typeof progress === "number") el.statusBar.style.width = `${Math.max(5, Math.min(100, progress * 100))}%`;
+    if (typeof progress === "number") {
+      const pct = Math.max(0, Math.min(100, progress * 100));
+      el.statusBar.style.width = `${Math.max(4, pct).toFixed(1)}%`;
+      if (el.statusPandaMover) {
+        el.statusPandaMover.style.transform = `translateX(clamp(0px, calc(${pct.toFixed(2)}% - var(--panda-w) * 0.5), calc(100% - var(--panda-w))))`;
+      }
+    } else if (progress === null) {
+      el.statusBar.style.width = "";
+      if (el.statusPandaMover) el.statusPandaMover.style.transform = "";
+    }
     el.playBtn.hidden = !play;
     el.resumeJobBtn.hidden = !resume;
     if (el.errUploadBtn) el.errUploadBtn.hidden = !showUpload;
