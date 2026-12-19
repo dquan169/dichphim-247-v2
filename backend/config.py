@@ -30,8 +30,9 @@ GEMINI_THINKING_BUDGET = int(_tb) if _tb not in (None, "") else None
 # Whisper dự phòng khi chưa có GEMINI_API_KEY hoặc người dùng chọn chế độ miễn phí
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "base")
 
-# Xử lý (ưu tiên song song cao cho gọi Gemini AI & Edge TTS không tốn CPU)
-CONCURRENCY = int(os.getenv("CONCURRENCY", "4"))        # số đoạn xử lý song song / job
+# Xử lý (ưu tiên song song cao cho gọi Gemini AI & Edge TTS không tốn CPU, kèm giới hạn CPU riêng tránh nghẽn Render Free)
+CONCURRENCY = int(os.getenv("CONCURRENCY", "6"))        # số đoạn xử lý song song / job (I/O mạng Gemini + Edge TTS)
+CPU_CONCURRENCY = int(os.getenv("CPU_CONCURRENCY", str(max(2, min(4, os.cpu_count() or 2)))))
 MAX_ACTIVE_JOBS = int(os.getenv("MAX_ACTIVE_JOBS", "4"))
 MAX_HEIGHT = int(os.getenv("MAX_HEIGHT", "720"))
 MAX_DURATION = int(os.getenv("MAX_DURATION", str(6 * 3600)))  # giây, hỗ trợ phim/video rất dài tới 6 tiếng
@@ -58,18 +59,36 @@ _EXTRA_ORIGINS = [x.strip().rstrip("/") for x in os.getenv("ALLOWED_ORIGINS", ""
 ALLOWED_ORIGINS = list(dict.fromkeys([*(_DEFAULT_ORIGINS), *([PUBLIC_SITE_URL] if PUBLIC_SITE_URL else []), *(_EXTRA_ORIGINS)]))
 
 SAMPLE_RATE = 44100
+VOICE_SAMPLE_RATE = 24000  # Tần số gốc của Edge TTS / BytePlus & đầu ra voice_*.mp3 (nhẹ hơn 3.7x so với 44.1k stereo)
+
+_RUNTIME_CACHE_SIG: tuple[int, int] | None = None
+_RUNTIME_CACHE_DATA: dict = {}
 
 
 def _load_runtime() -> dict:
-    if SETTINGS_FILE.exists():
-        try:
-            return json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            return {}
-    return {}
+    global _RUNTIME_CACHE_SIG, _RUNTIME_CACHE_DATA
+    try:
+        st = SETTINGS_FILE.stat()
+    except OSError:
+        _RUNTIME_CACHE_SIG = None
+        _RUNTIME_CACHE_DATA = {}
+        return {}
+    sig = (st.st_mtime_ns, st.st_size)
+    if _RUNTIME_CACHE_SIG == sig:
+        return dict(_RUNTIME_CACHE_DATA)
+    try:
+        parsed = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        if not isinstance(parsed, dict):
+            parsed = {}
+    except Exception:
+        parsed = {}
+    _RUNTIME_CACHE_SIG = sig
+    _RUNTIME_CACHE_DATA = parsed
+    return dict(parsed)
 
 
 def _write_runtime(data: dict) -> None:
+    global _RUNTIME_CACHE_SIG, _RUNTIME_CACHE_DATA
     tmp = SETTINGS_FILE.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(SETTINGS_FILE)
@@ -77,6 +96,13 @@ def _write_runtime(data: dict) -> None:
         os.chmod(SETTINGS_FILE, 0o600)
     except OSError:
         pass
+    try:
+        st = SETTINGS_FILE.stat()
+        _RUNTIME_CACHE_SIG = (st.st_mtime_ns, st.st_size)
+        _RUNTIME_CACHE_DATA = dict(data)
+    except OSError:
+        _RUNTIME_CACHE_SIG = None
+        _RUNTIME_CACHE_DATA = dict(data)
 
 
 def _pbkdf2(secret: str, salt_hex: str | None = None) -> tuple[str, str]:

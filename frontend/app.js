@@ -3812,11 +3812,11 @@
       pollInFlight = false;
     }
     if (job && job.id === reqJobId && (["resolving", "processing"].includes(job.status) || job.redubbing)) {
-      // Thăm dò thích ứng: nhanh khi mới khởi phát/đổi giọng, giãn dần 3s–5s khi đã có bộ đệm dài
-      let nextMs = hadTransientErr ? 3000 : 1100;
+      // Thăm dò thích ứng: siêu nhanh (450ms) lúc chờ đoạn đầu để phát ngay, giãn dần 1.8s–5s khi đã có bộ đệm
+      let nextMs = hadTransientErr ? 3000 : (started ? 1100 : 450);
       if (!hadTransientErr) {
         if (job.redubbing) {
-          nextMs = 700;
+          nextMs = 650;
         } else if (document.hidden) {
           nextMs = 6000;
         } else if (started) {

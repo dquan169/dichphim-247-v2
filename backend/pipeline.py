@@ -19,10 +19,11 @@ from pathlib import Path
 import numpy as np
 
 from . import config, media, separation, translator, tts
-from .resolver import CLOUDFLARE_ANTIBOT_MESSAGE, ResolveError, is_cloudflare_antibot_error, resolve
+from .resolver import CLOUDFLARE_ANTIBOT_MESSAGE, ResolveError, invalidate_cache, is_cloudflare_antibot_error, resolve
 
 log = logging.getLogger("dichphim.job")
 SR = media.SR
+VSR = media.VOICE_SR
 
 
 @dataclass
@@ -117,6 +118,7 @@ class Job:
         self.context: deque = deque(maxlen=8)
         self.created = time.time()
         self.last_access = self.created
+        self._last_snap_ts = 0.0
         self.t_first = None
         self.processed_seconds = 0.0
         self.stopped = restored
@@ -140,7 +142,11 @@ class Job:
             self.write_playlist()
 
     # ---------- lưu & khôi phục trạng thái bền vững trên đĩa ----------
-    def save_snapshot(self) -> None:
+    def save_snapshot(self, force: bool = True) -> None:
+        now = time.time()
+        if not force and self.published > 2 and (now - self._last_snap_ts) < 4.0:
+            return
+        self._last_snap_ts = now
         try:
             snap = {
                 "id": self.id,
@@ -249,15 +255,15 @@ class Job:
         return sum(1 for s in self.segments if s["status"] in ("done", "failed"))
 
     def _sync_backpressure(self) -> None:
-        """Tạm dừng ffmpeg trên VOD khi đã cắt trước >=8 đoạn để nhường CPU & RAM cho AI."""
+        """Tạm dừng ffmpeg trên VOD khi đã cắt trước >=12 đoạn để nhường CPU & RAM cho AI (khớp CONCURRENCY=6)."""
         if self.paused or not self.proc or self.proc.returncode is not None or self.info.get("is_live"):
             return
         pending = len(self.segments) - self._done_count()
         try:
-            if not self.proc_paused and pending >= 8 and not self.stopped:
+            if not self.proc_paused and pending >= 12 and not self.stopped:
                 os.kill(self.proc.pid, signal.SIGSTOP)
                 self.proc_paused = True
-            elif self.proc_paused and (pending <= 4 or self.stopped):
+            elif self.proc_paused and (pending <= 6 or self.stopped):
                 os.kill(self.proc.pid, signal.SIGCONT)
                 self.proc_paused = False
         except ProcessLookupError:
@@ -301,7 +307,7 @@ class Job:
         csv_name: str = "segments.csv",
     ) -> int:
         if media.can_stream_copy_video(info["streams"]):
-            self.log("Chế độ siêu tốc: copy luồng video H.264 gốc (không nén lại)")
+            self.log("Chế độ siêu tốc: copy nguyên luồng video H.264 gốc (không nén lại, giữ 100% chất lượng)")
         csv_path = self.raw_dir / csv_name
         if csv_path.exists():
             csv_path.unlink(missing_ok=True)
@@ -313,6 +319,7 @@ class Job:
             start_at=start_at,
             segment_start_number=segment_start_number,
             csv_name=csv_name,
+            max_duration=info.get("duration"),
         )
         self.ffmpeg_err = ""
         self.proc = await asyncio.create_subprocess_exec(
@@ -328,19 +335,22 @@ class Job:
         )
         rc = await waiter
         await drain
+        if rc != 0 and not self.segments and not self.stopped:
+            invalidate_cache(self.url)
         return rc
 
-    async def _run_pipe_segmenter(
+    async def _run_pipe_segmenter_once(
         self,
         source_url: str,
         is_live: bool,
+        *,
+        copy_video: bool,
         start_at: float = 0.0,
         segment_start_number: int = 0,
         base_offset: float = 0.0,
         mark_discontinuity: bool = False,
         csv_name: str = "segments.csv",
     ) -> tuple[int, str]:
-        """Dự phòng khi CDN (YouTube/FB/TikTok) trả 403 cho ffmpeg trực tiếp: bơm luồng từ yt-dlp sang ffmpeg qua pipe."""
         csv_path = self.raw_dir / csv_name
         if csv_path.exists():
             csv_path.unlink(missing_ok=True)
@@ -350,9 +360,11 @@ class Job:
             self.raw_dir,
             self.opts.chunk_seconds,
             is_live,
+            copy_video=copy_video,
             start_at=start_at,
             segment_start_number=segment_start_number,
             csv_name=csv_name,
+            max_duration=(self.info or {}).get("duration"),
         )
         self.ffmpeg_err = ""
         yt_err_chunks: list[str] = []
@@ -394,6 +406,49 @@ class Job:
         await drain_yt
         return rc, "".join(yt_err_chunks)[-1200:]
 
+    async def _run_pipe_segmenter(
+        self,
+        source_url: str,
+        is_live: bool,
+        start_at: float = 0.0,
+        segment_start_number: int = 0,
+        base_offset: float = 0.0,
+        mark_discontinuity: bool = False,
+        csv_name: str = "segments.csv",
+    ) -> tuple[int, str]:
+        """Dự phòng khi CDN (YouTube/FB/TikTok) trả 403 cho ffmpeg trực tiếp: bơm luồng từ yt-dlp sang ffmpeg qua pipe.
+        Ưu tiên thử -c:v copy trước (giữ 100% chất lượng video gốc, nhanh gấp 20x), chỉ nén lại khi nguồn không phải H.264.
+        """
+        before_count = len(self.segments)
+        rc, yt_err = await self._run_pipe_segmenter_once(
+            source_url,
+            is_live,
+            copy_video=True,
+            start_at=start_at,
+            segment_start_number=segment_start_number,
+            base_offset=base_offset,
+            mark_discontinuity=mark_discontinuity,
+            csv_name=csv_name,
+        )
+        if rc != 0 and len(self.segments) == before_count and not self.stopped:
+            # Nếu luồng không tương thích -c:v copy (ví dụ chỉ có VP9/AV1) và không phải lỗi từ chối truy cập của yt-dlp → chuyển mã hoá tương thích
+            low_yt = (yt_err or "").lower()
+            if not any(k in low_yt for k in ("403", "forbidden", "sign in", "not a bot", "cookies", "cloudflare", "unavailable")):
+                self.log("Luồng pipe cần chuyển mã tương thích → tự động kích hoạt chế độ dự phòng…")
+                rc, yt_err2 = await self._run_pipe_segmenter_once(
+                    source_url,
+                    is_live,
+                    copy_video=False,
+                    start_at=start_at,
+                    segment_start_number=segment_start_number,
+                    base_offset=base_offset,
+                    mark_discontinuity=mark_discontinuity,
+                    csv_name=csv_name,
+                )
+                if yt_err2:
+                    yt_err = yt_err2
+        return rc, yt_err
+
     async def _run_youtube_native(self, vid: str, info: dict, start_at: float = 0.0, append: bool = False) -> None:
         """Chế độ YouTube AI trực tiếp: dịch từng đoạn bằng Gemini Native YouTube API
         + lồng tiếng Edge TTS/Tiếng AI đồng bộ với trình phát YouTube HD chính thức (không lỗi 403, không cần cookies).
@@ -411,8 +466,8 @@ class Job:
         watch_url = f"https://www.youtube.com/watch?v={vid}"
         raw_dur = float(info.get("duration") or 0)
         total = min(raw_dur if raw_dur > 0 else 300.0, float(config.MAX_DURATION))
-        first_chunk = float(min(12, max(8, self.opts.chunk_seconds)))
-        next_chunk = float(min(26, max(18, self.opts.chunk_seconds + 10)))
+        first_chunk = float(min(10, max(8, self.opts.chunk_seconds)))
+        next_chunk = float(min(28, max(24, self.opts.chunk_seconds + 14)))
 
         if append and self.published > 0:
             self.segments = self.segments[:self.published]
@@ -503,11 +558,11 @@ class Job:
                     opts_snap = JobOptions(**asdict(self.opts))
                     gen = self.voice_generation
                     sig = opts_snap.voice_sig()
-                    n_samples = max(1, int(round(dur * SR)))
-                    voice_pcm, _, has_voice = await self._render_voice_track(lines, dur, n_samples, opts_snap)
+                    n_samples_v = max(1, int(round(dur * VSR)))
+                    voice_pcm, _, has_voice = await self._render_voice_track(lines, dur, n_samples_v, opts_snap)
                     if has_voice:
                         vf = f"voice_{i:05d}_{sig}.mp3"
-                        await media.encode_mp3(voice_pcm, self.out_dir / vf, mono=True, bitrate="48k")
+                        await media.encode_mp3(voice_pcm, self.out_dir / vf, mono=True, bitrate="48k", src_sr=VSR)
                         seg["voice_file"] = vf
                     seg["has_voice"] = has_voice
                     seg["voice_ver"] = gen
@@ -848,7 +903,7 @@ class Job:
             self._sync_backpressure()
             if finished:
                 return
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(0.10)
 
     def _schedule(
         self,
@@ -880,10 +935,10 @@ class Job:
         while self.published in self.ready:
             self.published += 1
         self.write_playlist()
-        self.save_snapshot()
+        self.save_snapshot(force=(self.published <= 2))
         self._sync_backpressure()
 
-    # ---------- tổng hợp kênh giọng thuyết minh cho 1 đoạn (dùng chung cho xử lý mới & đổi giọng trực tiếp) ----------
+    # ---------- tổng hợp kênh giọng thuyết minh 24kHz mono cho 1 đoạn (dùng chung cho xử lý mới & đổi giọng trực tiếp) ----------
     async def _render_voice_track(
         self,
         lines: list[dict],
@@ -892,7 +947,27 @@ class Job:
         opts_snapshot: JobOptions,
     ) -> tuple[np.ndarray, list[tuple[int, np.ndarray | None]], bool]:
         if opts_snapshot.voice == "off" or not lines:
-            return np.zeros((n_samples, 2), np.float32), [], False
+            return np.zeros((n_samples,), np.float32), [], False
+
+        # Xác định trước cấu hình giọng từng câu để gộp hiệu ứng AI không đổi trục thời gian (EQ/nén/âm sắc)
+        # chạy DUY NHẤT 1 lần cho cả đoạn thay vì chạy lặp lại 5–10 lần theo từng câu!
+        line_profiles = [
+            tts.pick_voice_profile(
+                opts_snapshot.target_lang,
+                opts_snapshot.voice,
+                ln.get("gender", "unknown"),
+                opts_snapshot.female_voice,
+                opts_snapshot.male_voice,
+                opts_snapshot.ai_voice,
+            )
+            for ln in lines
+        ]
+        fx_set = {prof[4] for prof in line_profiles}
+        shared_fx: str | None = None
+        if len(fx_set) == 1 and not config.has_byteplus_tts():
+            cand_fx = next(iter(fx_set))
+            if media.fx_is_time_invariant(cand_fx):
+                shared_fx = cand_fx
 
         async def synth(k: int, ln: dict):
             nxt = lines[k + 1]["start"] if k + 1 < len(lines) else dur
@@ -901,14 +976,7 @@ class Job:
             # Khớp sát khẩu hình: không kéo dài tràn sang khoảng lặng sau khi nhân vật đã khép miệng
             lip_pad = 0.20 if opts_snapshot.dub_speed < 0.96 else 0.10
             avail = min(gap_to_next, max(orig_dur + lip_pad, orig_dur * 1.06))
-            v, base_pitch, base_rate, _, ai_fx = tts.pick_voice_profile(
-                opts_snapshot.target_lang,
-                opts_snapshot.voice,
-                ln.get("gender", "unknown"),
-                opts_snapshot.female_voice,
-                opts_snapshot.male_voice,
-                opts_snapshot.ai_voice,
-            )
+            v, base_pitch, base_rate, _, ai_fx = line_profiles[k]
             bv_speaker = tts.pick_bv_speaker(
                 opts_snapshot.voice,
                 opts_snapshot.ai_voice,
@@ -934,6 +1002,7 @@ class Job:
                     tone=ln.get("tone", "normal"),
                     ai_fx=ai_fx,
                     bv_speaker=bv_speaker,
+                    defer_fx=bool(shared_fx),
                 )
                 return k, pcm
             except Exception as exc:
@@ -945,7 +1014,7 @@ class Job:
         rms_vals = [float(ln.get("rms", 0.0)) for ln in lines if float(ln.get("rms", 0.0)) > 0.008]
         med_rms = float(np.median(rms_vals)) if rms_vals else 0.06
 
-        voice = np.zeros((n_samples, 2), np.float32)
+        voice = np.zeros((n_samples,), np.float32)
         dubbed_count = 0
         cursor = 0
         for k, pcm in synth_results:
@@ -954,13 +1023,13 @@ class Job:
             dubbed_count += 1
             # Khớp sát mốc mở khẩu hình thực tế (chỉ bù tối đa 10ms độ dốc fade-in thay vì sớm 50ms)
             lead_start = max(0.0, float(lines[k]["start"]) - 0.01) if lines[k]["start"] >= 0.015 else float(lines[k]["start"])
-            off = int(lead_start * SR)
+            off = int(lead_start * VSR)
             if off < cursor:
                 # Khống chế trễ dồn tối đa 60ms kèm crossfade êm để giữ chặt khẩu hình các câu nối tiếp
-                shifted = min(cursor, off + int(0.06 * SR))
+                shifted = min(cursor, off + int(0.06 * VSR))
                 if shifted < cursor:
                     ov = cursor - shifted
-                    w = np.linspace(1.0, 0.0, ov, dtype=np.float32)[:, None]
+                    w = np.linspace(1.0, 0.0, ov, dtype=np.float32)
                     voice[shifted:cursor] *= w
                 off = shifted
             end = min(n_samples, off + len(pcm))
@@ -969,11 +1038,17 @@ class Job:
                 t_scale = tts.tone_volume_scale(lines[k].get("tone", "normal"))
                 clip = pcm[: end - off]
                 if end - off < len(pcm):
-                    clip = media.fade_out(clip.copy(), seconds=0.04)
+                    clip = media.fade_out(clip.copy(), seconds=0.04, sr=VSR)
                 voice[off:end] += clip * (dyn * t_scale)
-                cursor = end + int(0.01 * SR)
+                cursor = end + int(0.01 * VSR)
 
         if dubbed_count > 0:
+            if shared_fx:
+                voice = await media.apply_ai_voice_fx(voice, shared_fx, sr=VSR)
+                if len(voice) > n_samples:
+                    voice = voice[:n_samples]
+                elif len(voice) < n_samples:
+                    voice = np.pad(voice, (0, n_samples - len(voice)))
             voice = media.master_voice_pcm(voice, target_rms=0.21, peak_limit=0.94)
         v_peak = float(np.abs(voice).max()) if len(voice) else 0.0
         has_voice = dubbed_count > 0 and v_peak > 1e-4
@@ -1046,21 +1121,21 @@ class Job:
                 return
             idx = seg["index"]
             dur = float(seg["duration"])
-            n_samples = max(1, int(round(dur * SR)))
+            n_samples_v = max(1, int(round(dur * VSR)))
             try:
-                voice_pcm, _, has_voice = await self._render_voice_track(seg["lines"], dur, n_samples, opts_snap)
+                voice_pcm, _, has_voice = await self._render_voice_track(seg["lines"], dur, n_samples_v, opts_snap)
                 if gen != self.voice_generation:
                     return
                 if has_voice:
                     vf = f"voice_{idx:05d}_{sig}.mp3"
                     final_path = self.out_dir / vf
                     tmp_path = self.out_dir / f"voice_{idx:05d}_{sig}.tmp.mp3"
-                    await media.encode_mp3(voice_pcm, tmp_path, mono=True, bitrate="48k")
+                    await media.encode_mp3(voice_pcm, tmp_path, mono=True, bitrate="48k", src_sr=VSR)
                     tmp_path.replace(final_path)
                     seg["voice_file"] = vf
                     seg["has_voice"] = True
                     seg["voice_ver"] = gen
-                    self.save_snapshot()
+                    self.save_snapshot(force=False)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -1074,13 +1149,15 @@ class Job:
                 await _redub_one(need_synth[0])
                 rest = need_synth[1:]
                 if rest and gen == self.voice_generation:
-                    rsem = asyncio.Semaphore(3)
+                    rsem = asyncio.Semaphore(4)
 
                     async def _run_rest(s: dict):
                         async with rsem:
                             await _redub_one(s)
 
                     await asyncio.gather(*(_run_rest(s) for s in rest))
+                if gen == self.voice_generation:
+                    self.save_snapshot(force=True)
             except asyncio.CancelledError:
                 return
 
@@ -1127,192 +1204,193 @@ class Job:
         use_gemini = (opts_snap.engine == "gemini") or (
             opts_snap.engine == "auto" and bool(config.get_gemini_key()) and not translator.gemini_in_cooldown()
         )
+
+        # Đọc 1 lượt duy nhất bằng PyAV: lấy v_start/a_start + giải mã PCM stereo 44.1k + nén sẵn MP3 16k gửi AI
+        audio, mp3, v_start, a_start = await media.extract_segment_audio(raw, need_ai_mp3=use_gemini)
         av_shift = 0.0
-        if use_gemini:
-            # Trích thẳng 32k MP3 từ .ts (~60ms) rồi chạy SONG SONG: gọi Gemini AI ‖ giải mã PCM nền ‖ đọc mốc video/audio
-            mp3 = await media.encode_for_ai_from_file(raw)
-            if mp3:
-                res, audio, (v_start, a_start) = await asyncio.gather(
-                    translator.transcribe_translate(
-                        mp3, dur, opts_snap.target_lang, list(self.context),
-                        self.info.get("title"), engine=opts_snap.engine, pcm_stereo=None,
-                    ),
-                    media.decode_audio(raw),
-                    media.stream_start_times(raw),
-                )
-            else:
-                audio, (v_start, a_start) = await asyncio.gather(
-                    media.decode_audio(raw),
-                    media.stream_start_times(raw),
-                )
-                res = {"language": None, "segments": [], "engine": "gemini"}
-            if a_start is not None and 0.03 < (a_start - v_start) < 6.0 and len(audio) > 0:
-                av_shift = float(a_start - v_start)
-                pad_n = int(round(av_shift * SR))
-                if pad_n > 0:
-                    audio = np.concatenate([np.zeros((pad_n, 2), np.float32), audio], axis=0)
-        else:
-            audio, (v_start, a_start) = await asyncio.gather(
-                media.decode_audio(raw),
-                media.stream_start_times(raw),
-            )
-            if a_start is not None and 0.03 < (a_start - v_start) < 6.0 and len(audio) > 0:
-                pad_n = int(round((a_start - v_start) * SR))
-                if pad_n > 0:
-                    audio = np.concatenate([np.zeros((pad_n, 2), np.float32), audio], axis=0)
-            res = await translator.transcribe_translate(
-                b"", dur, opts_snap.target_lang, list(self.context),
-                self.info.get("title"), engine=opts_snap.engine, pcm_stereo=audio,
-            )
+        if a_start is not None and 0.03 < (a_start - v_start) < 6.0 and len(audio) > 0:
+            av_shift = float(a_start - v_start)
+            pad_n = int(round(av_shift * SR))
+            if pad_n > 0:
+                audio = np.concatenate([np.zeros((pad_n, 2), np.float32), audio], axis=0)
 
         seg["v_start"] = v_start
+        audio_peak = float(np.abs(audio).max()) if len(audio) > 0 else 0.0
         n = int(round(dur * SR)) if len(audio) == 0 else len(audio)
         if len(audio) == 0:
             audio = np.zeros((n, 2), np.float32)
 
-        if res.get("engine"):
-            self.active_engine = res["engine"]
-        if res.get("language"):
-            self.language = res["language"]
-
-        need_prosody = opts_snap.voice != "off" and len(audio) > 0
-
-        def _build_lines() -> list[dict]:
-            built = []
-            for s in sorted(res["segments"], key=lambda x: float(x.get("start", 0))):
-                tr = (s.get("translation") or "").strip()
-                st = min(max(0.0, float(s.get("start", 0)) + av_shift), dur)
-                en = min(max(st + 0.28, float(s.get("end", st + 1)) + av_shift), dur)
-                if not tr:
-                    continue
-                # Căn chỉnh mốc mở/khép khẩu hình theo năng lượng khởi phát giọng nói thực tế trong PCM
-                if len(audio) > 0:
-                    st, en = media.align_lip_sync_span(audio, st, en, dur)
-                if built and st < built[-1]["end"]:
-                    st = round(min(en - 0.24, built[-1]["end"]), 3)
-                    if en - st < 0.24:
-                        en = round(min(dur, st + 0.28), 3)
-                txt = (s.get("text") or "").strip()
-                if "f0" in s and "rms" in s:
-                    f0_val, rms_val, ac_gender = float(s["f0"]), float(s["rms"]), s.get("gender", "unknown")
-                elif need_prosody:
-                    sl = audio[int(st * SR): int(en * SR)]
-                    pros = translator.analyze_voice_prosody(sl, txt)
-                    f0_val, rms_val, ac_gender = pros["f0"], pros["rms"], pros["gender"]
+        # Chạy mux_silent (-c:v copy giữ 100% chất lượng hình ảnh) SONG SONG trong lúc chờ Gemini AI trả lời → triệt tiêu 100% độ trễ mux!
+        mux_task = asyncio.create_task(media.mux_silent(raw, dur, out, start=v_start))
+        try:
+            if audio_peak < 0.004:
+                # Đoạn hoàn toàn im lặng (intro đen / chuyển cảnh / cuối phim): bỏ qua gọi AI tiết kiệm 2–4s!
+                res = {"language": None, "segments": [], "engine": "gemini" if use_gemini else "whisper"}
+            elif use_gemini:
+                if mp3:
+                    res = await translator.transcribe_translate(
+                        mp3, dur, opts_snap.target_lang, list(self.context),
+                        self.info.get("title"), engine=opts_snap.engine, pcm_stereo=audio,
+                    )
                 else:
-                    f0_val, rms_val, ac_gender = 0.0, 0.06, "unknown"
-                g = s.get("gender", "unknown")
-                if g not in ("male", "female"):
-                    g = ac_gender
-                tone = s.get("tone") or "normal"
-                if tone not in tts.TONE_PROSODY:
-                    tone = "normal"
-                built.append({
-                    "start": st, "end": en, "text": txt, "tr": tr,
-                    "gender": g, "tone": tone, "f0": f0_val, "rms": rms_val,
-                })
-            return built
-
-        lines = await asyncio.to_thread(_build_lines) if res.get("segments") else []
-
-        seg["lines"] = lines
-        for ln in lines:
-            self.cues.append({
-                "start": round(base + ln["start"], 2),
-                "end": round(base + ln["end"], 2),
-                "text": ln["text"],
-                "tr": ln["tr"],
-                "gender": ln["gender"],
-                "tone": ln["tone"],
-            })
-            self.context.append(ln)
-
-        # Đọc lại tuỳ chọn giọng mới nhất phòng trường hợp người dùng vừa đổi giọng khi đang dịch
-        opts_snap = JobOptions(**asdict(self.opts))
-        gen = self.voice_generation
-        sig = opts_snap.voice_sig()
-
-        if opts_snap.voice == "off" or not lines:
-            # Đoạn chỉ có nhạc nền / đoạn hát nền (không có lời thoại) hoặc đang tắt giọng: giữ nguyên 100% âm gốc
-            seg["has_voice"] = False
-            seg["has_bg"] = True
-            seg["has_speech"] = False
-            seg["voice_ver"] = gen
-            await asyncio.gather(
-                media.mux_silent(raw, dur, out, start=v_start),
-                media.encode_mp3(audio, self.out_dir / f"bg_{i:05d}.mp3", mono=False, bitrate="64k"),
-            )
-            return len(lines)
-
-        spans = [(l["start"], l["end"]) for l in lines]
-        tts_task = self._render_voice_track(lines, dur, n, opts_snap)
-
-        if opts_snap.audio_mode == "separate":
-            # Mặc định: chỉ tách riêng giọng nói gốc (Demucs hoặc STFT siêu tốc) sang orig_speech, giữ nguyên 100% âm thanh nền & nhạc hát
-            sep_task = asyncio.to_thread(separation.separate_dialogue, audio, spans)
-            (voice, synth_results, has_voice), (bg, orig_speech) = await asyncio.gather(tts_task, sep_task)
-            bg = bg[:n] if len(bg) >= n else np.pad(bg, ((0, n - len(bg)), (0, 0)))
-            orig_speech = orig_speech[:n] if len(orig_speech) >= n else np.pad(orig_speech, ((0, n - len(orig_speech)), (0, 0)))
-            for k, pcm in synth_results:
-                if pcm is None or len(pcm) == 0:
-                    a = max(0, int(lines[k]["start"] * SR))
-                    b = min(n, int(lines[k]["end"] * SR))
-                    if b > a:
-                        bg[a:b] = audio[a:b]
-                        orig_speech[a:b] = 0.0
-        else:
-            voice, synth_results, has_voice = await tts_task
-            ok_spans = [
-                (lines[k]["start"], lines[k]["end"])
-                for k, pcm in synth_results
-                if pcm is not None and len(pcm) > 0
-            ]
-            if opts_snap.audio_mode == "mute":
-                bg = np.zeros_like(audio)
-                orig_speech = audio.copy()
-            elif opts_snap.audio_mode == "duck" and ok_spans:
-                bg = media.duck(audio, ok_spans, level=0.22)
-                orig_speech = (audio - bg).astype(np.float32)
+                    res = {"language": None, "segments": [], "engine": "gemini"}
             else:
-                bg = audio.copy()
-                orig_speech = np.zeros_like(audio)
+                res = await translator.transcribe_translate(
+                    b"", dur, opts_snap.target_lang, list(self.context),
+                    self.info.get("title"), engine=opts_snap.engine, pcm_stereo=audio,
+                )
 
-        bg_peak = float(np.abs(bg).max()) if len(bg) else 0.0
-        if bg_peak > 0.99:
-            bg *= 0.99 / bg_peak
+            if res.get("engine"):
+                self.active_engine = res["engine"]
+            if res.get("language"):
+                self.language = res["language"]
 
-        sp_peak = float(np.abs(orig_speech).max()) if len(orig_speech) else 0.0
-        if sp_peak > 0.99:
-            orig_speech *= 0.99 / sp_peak
-        has_speech = sp_peak > 1e-4
+            need_prosody = opts_snap.voice != "off" and audio_peak >= 0.004
 
-        seg["has_voice"] = has_voice
-        seg["has_bg"] = True
-        seg["has_speech"] = has_speech
-        seg["voice_ver"] = gen
-        vf = f"voice_{i:05d}_{sig}.mp3" if has_voice else None
-        if vf:
-            seg["voice_file"] = vf
+            def _build_lines() -> list[dict]:
+                built = []
+                for s in sorted(res["segments"], key=lambda x: float(x.get("start", 0))):
+                    tr = (s.get("translation") or "").strip()
+                    st = min(max(0.0, float(s.get("start", 0)) + av_shift), dur)
+                    en = min(max(st + 0.28, float(s.get("end", st + 1)) + av_shift), dur)
+                    if not tr:
+                        continue
+                    # Căn chỉnh mốc mở/khép khẩu hình theo năng lượng khởi phát giọng nói thực tế trong PCM
+                    if len(audio) > 0:
+                        st, en = media.align_lip_sync_span(audio, st, en, dur)
+                    if built and st < built[-1]["end"]:
+                        st = round(min(en - 0.24, built[-1]["end"]), 3)
+                        if en - st < 0.24:
+                            en = round(min(dur, st + 0.28), 3)
+                    txt = (s.get("text") or "").strip()
+                    if "f0" in s and "rms" in s:
+                        f0_val, rms_val, ac_gender = float(s["f0"]), float(s["rms"]), s.get("gender", "unknown")
+                    elif need_prosody:
+                        sl = audio[int(st * SR): int(en * SR)]
+                        pros = translator.analyze_voice_prosody(sl, txt, need_f0=True)
+                        f0_val, rms_val, ac_gender = pros["f0"], pros["rms"], pros["gender"]
+                    else:
+                        f0_val, rms_val, ac_gender = 0.0, 0.06, "unknown"
+                    g = s.get("gender", "unknown")
+                    if g not in ("male", "female"):
+                        g = ac_gender
+                    tone = s.get("tone") or "normal"
+                    if tone not in tts.TONE_PROSODY:
+                        tone = "normal"
+                    built.append({
+                        "start": st, "end": en, "text": txt, "tr": tr,
+                        "gender": g, "tone": tone, "f0": f0_val, "rms": rms_val,
+                    })
+                return built
 
-        # Ghép luồng âm thanh tĩnh siêu nhẹ (16k mono anullsrc) để <video> luôn MỞ LOA trên iPhone + nhẹ băng thông,
-        # đồng thời tách 3 kênh WebAudio độc lập:
-        # 1) bg_*.mp3: âm thanh nền + hiệu ứng + nhạc hát giữ nguyên 100%,
-        # 2) speech_*.mp3: giọng nói gốc đã tách (mặc định 0%, cho phép tăng/giảm riêng),
-        # 3) voice_*.mp3: giọng thuyết minh khớp khẩu hình (cho phép tăng/giảm 0–200%)!
-        io_tasks = [
-            media.mux_silent(raw, dur, out, start=v_start),
-            media.encode_mp3(bg, self.out_dir / f"bg_{i:05d}.mp3", mono=False, bitrate="64k"),
-        ]
-        if has_speech:
-            io_tasks.append(
-                media.encode_mp3(orig_speech, self.out_dir / f"speech_{i:05d}.mp3", mono=True, bitrate="48k")
-            )
-        if has_voice and vf:
-            io_tasks.append(
-                media.encode_mp3(voice, self.out_dir / vf, mono=True, bitrate="48k")
-            )
-        await asyncio.gather(*io_tasks)
-        return len(lines)
+            lines = await asyncio.to_thread(_build_lines) if res.get("segments") else []
+
+            seg["lines"] = lines
+            for ln in lines:
+                self.cues.append({
+                    "start": round(base + ln["start"], 2),
+                    "end": round(base + ln["end"], 2),
+                    "text": ln["text"],
+                    "tr": ln["tr"],
+                    "gender": ln["gender"],
+                    "tone": ln["tone"],
+                })
+                self.context.append(ln)
+
+            # Đọc lại tuỳ chọn giọng mới nhất phòng trường hợp người dùng vừa đổi giọng khi đang dịch
+            opts_snap = JobOptions(**asdict(self.opts))
+            gen = self.voice_generation
+            sig = opts_snap.voice_sig()
+
+            if opts_snap.voice == "off" or not lines:
+                # Đoạn chỉ có nhạc nền / đoạn hát nền (không có lời thoại) hoặc đang tắt giọng: giữ nguyên 100% âm gốc
+                seg["has_voice"] = False
+                seg["has_bg"] = True
+                seg["has_speech"] = False
+                seg["voice_ver"] = gen
+                await asyncio.gather(
+                    mux_task,
+                    media.encode_mp3(audio, self.out_dir / f"bg_{i:05d}.mp3", mono=False, bitrate="64k", src_sr=SR),
+                )
+                return len(lines)
+
+            spans = [(l["start"], l["end"]) for l in lines]
+            n_voice = max(1, int(round((n / SR) * VSR)))
+            tts_task = self._render_voice_track(lines, dur, n_voice, opts_snap)
+
+            async def _run_sep():
+                async with media.get_cpu_sem():
+                    return await asyncio.to_thread(separation.separate_dialogue, audio, spans)
+
+            if opts_snap.audio_mode == "separate":
+                # Mặc định: chỉ tách riêng giọng nói gốc (Demucs hoặc STFT vector hoá siêu tốc) sang orig_speech, giữ nguyên 100% âm thanh nền & nhạc hát
+                (voice, synth_results, has_voice), (bg, orig_speech) = await asyncio.gather(tts_task, _run_sep())
+                bg = bg[:n] if len(bg) >= n else np.pad(bg, ((0, n - len(bg)), (0, 0)))
+                orig_speech = orig_speech[:n] if len(orig_speech) >= n else np.pad(orig_speech, ((0, n - len(orig_speech)), (0, 0)))
+                for k, pcm in synth_results:
+                    if pcm is None or len(pcm) == 0:
+                        a = max(0, int(lines[k]["start"] * SR))
+                        b = min(n, int(lines[k]["end"] * SR))
+                        if b > a:
+                            bg[a:b] = audio[a:b]
+                            orig_speech[a:b] = 0.0
+            else:
+                voice, synth_results, has_voice = await tts_task
+                ok_spans = [
+                    (lines[k]["start"], lines[k]["end"])
+                    for k, pcm in synth_results
+                    if pcm is not None and len(pcm) > 0
+                ]
+                if opts_snap.audio_mode == "mute":
+                    bg = np.zeros_like(audio)
+                    orig_speech = audio.copy()
+                elif opts_snap.audio_mode == "duck" and ok_spans:
+                    bg = media.duck(audio, ok_spans, level=0.22)
+                    orig_speech = (audio - bg).astype(np.float32)
+                else:
+                    bg = audio.copy()
+                    orig_speech = np.zeros_like(audio)
+
+            bg_peak = float(np.abs(bg).max()) if len(bg) else 0.0
+            if bg_peak > 0.99:
+                bg *= 0.99 / bg_peak
+
+            sp_mono = (0.5 * (orig_speech[:, 0] + orig_speech[:, 1])).astype(np.float32) if len(orig_speech) else np.zeros((0,), np.float32)
+            sp_peak = float(np.abs(sp_mono).max()) if len(sp_mono) else 0.0
+            if sp_peak > 0.99:
+                sp_mono *= 0.99 / sp_peak
+            has_speech = sp_peak > 1e-4
+
+            seg["has_voice"] = has_voice
+            seg["has_bg"] = True
+            seg["has_speech"] = has_speech
+            seg["voice_ver"] = gen
+            vf = f"voice_{i:05d}_{sig}.mp3" if has_voice else None
+            if vf:
+                seg["voice_file"] = vf
+
+            # Chờ mux_task (thường đã hoàn tất từ trước lúc Gemini trả lời) đồng thời nén siêu tốc các kênh MP3 bằng PyAV:
+            # 1) bg_*.mp3: âm thanh nền + hiệu ứng + nhạc hát stereo giữ nguyên 100%,
+            # 2) speech_*.mp3: giọng nói gốc mono đã tách (mặc định 0%, cho phép tăng/giảm riêng),
+            # 3) voice_*.mp3: giọng thuyết minh 24kHz mono khớp khẩu hình (cho phép tăng/giảm 0–200%)!
+            io_tasks = [
+                mux_task,
+                media.encode_mp3(bg, self.out_dir / f"bg_{i:05d}.mp3", mono=False, bitrate="64k", src_sr=SR),
+            ]
+            if has_speech:
+                io_tasks.append(
+                    media.encode_mp3(sp_mono, self.out_dir / f"speech_{i:05d}.mp3", mono=True, bitrate="48k", src_sr=SR)
+                )
+            if has_voice and vf:
+                io_tasks.append(
+                    media.encode_mp3(voice, self.out_dir / vf, mono=True, bitrate="48k", src_sr=VSR)
+                )
+            await asyncio.gather(*io_tasks)
+            return len(lines)
+        finally:
+            if not mux_task.done():
+                mux_task.cancel()
+                await asyncio.gather(mux_task, return_exceptions=True)
 
     # ---------- trạng thái cho frontend ----------
     def to_dict(self, since: int = 0) -> dict:
@@ -1330,7 +1408,8 @@ class Job:
             est_total = len(self.segments)
         elif self.info.get("duration") and not self.info.get("is_live"):
             rem_dur = max(1.0, min(float(self.info["duration"]), float(config.MAX_DURATION)) - self.time_offset)
-            est_total = max(1, int(-(-rem_dur // self.opts.chunk_seconds)))
+            steady_c = media.steady_chunk_seconds(self.opts.chunk_seconds, is_live=False)
+            est_total = max(len(self.segments), 1, int(-(-rem_dur // steady_c)))
 
         segments_audio = []
         if self.player_mode == "youtube":

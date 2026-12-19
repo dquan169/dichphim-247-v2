@@ -16,7 +16,7 @@ services:
       - key: WHISPER_MODEL
         value: tiny
       - key: CONCURRENCY
-        value: "4"
+        value: "6"
       - key: X264_PRESET
         value: ultrafast
       - key: ADMIN_USERNAME

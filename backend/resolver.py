@@ -2,12 +2,15 @@
 và liên kết media trực tiếp (.mp4/.m3u8/.mp3...) bằng yt-dlp + ffprobe,
 kèm bộ giải mã Douyin công khai (iesdouyin) và nhận diện YouTube gốc (oEmbed + Gemini Native).
 """
+import copy
+from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import socket
+import time
 import urllib.parse
 import urllib.request
 
@@ -16,6 +19,9 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
 from . import config, media
+
+_RESOLVE_CACHE: dict[tuple[str, bool, str], tuple[float, dict]] = {}
+_RESOLVE_CACHE_TTL = 90.0
 
 # Các CDN không cho phép gắn Referer giả của trang web khác (gắn vào dễ trả 403 Forbidden)
 _NO_FORCE_REFERER_HOSTS = ("googlevideo.com", "fbcdn.net", "cdninstagram.com", "snssdk.com", "douyinvod.com")
@@ -351,25 +357,39 @@ def _resolve_douyin_public(url: str) -> dict | None:
 
 
 def _youtube_oembed_info(vid: str) -> dict:
-    """Lấy nhanh tiêu đề, ảnh đại diện và thời lượng thực của video YouTube (0.3s, luôn hoạt động trên mọi IP đám mây)."""
+    """Lấy nhanh tiêu đề, ảnh đại diện và thời lượng thực của video YouTube song song (~0.25s, luôn hoạt động trên mọi IP đám mây)."""
     watch_url = f"https://www.youtube.com/watch?v={vid}"
     title = f"YouTube Video ({vid})"
     uploader = "YouTube"
     thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
     duration: float | None = None
     is_live = False
-    try:
-        with httpx.Client(timeout=5.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}) as hc:
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+
+    def _fetch_oembed() -> dict:
+        with httpx.Client(timeout=4.5, follow_redirects=True, headers=headers) as hc:
             r = hc.get("https://www.youtube.com/oembed", params={"url": watch_url, "format": "json"})
-            if r.status_code == 200:
-                d = r.json()
+            return r.json() if r.status_code == 200 else {}
+
+    def _fetch_watch() -> str:
+        with httpx.Client(timeout=4.5, follow_redirects=True, headers=headers) as hc:
+            r = hc.get(watch_url)
+            return r.text if r.status_code == 200 else ""
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_oe = pool.submit(_fetch_oembed)
+            f_w = pool.submit(_fetch_watch)
+            try:
+                d = f_oe.result(timeout=5.0) or {}
                 title = d.get("title") or title
                 uploader = d.get("author_name") or uploader
                 thumb = d.get("thumbnail_url") or thumb
+            except Exception:
+                pass
             try:
-                rw = hc.get(watch_url, timeout=4.5)
-                if rw.status_code == 200:
-                    html = rw.text
+                html = f_w.result(timeout=5.0) or ""
+                if html:
                     m_len = re.search(r'"lengthSeconds"\s*:\s*"(\d+)"', html)
                     if m_len and int(m_len.group(1)) > 0:
                         duration = float(int(m_len.group(1)))
@@ -394,20 +414,32 @@ def _youtube_oembed_info(vid: str) -> dict:
 
 
 def _format_selector(prefer_muxed: bool = False) -> str:
+    """Luôn ưu tiên H.264 (avc1/h264) với mọi luồng âm thanh trước khi rơi xuống VP9/AV1/HEVC
+    để ffmpeg luôn dùng -c:v copy (nhanh gấp 20x, giữ nguyên 100% chất lượng hình ảnh gốc).
+    """
     h = config.MAX_HEIGHT
     if prefer_muxed:
         return (
-            f"b[height<={h}][vcodec^=avc1][url!*=akamaized]/"
+            f"b[height<={h}][vcodec^=avc][url!*=akamaized]/"
+            f"b[height<={h}][vcodec*=h264][url!*=akamaized]/"
+            f"b[height<={h}][vcodec^=avc]/"
+            f"b[height<={h}][vcodec*=h264]/"
             f"b[height<={h}][url!*=akamaized]/"
             f"b[height<={h}]/b/"
-            f"bv*[height<={h}]+ba/bv*+ba"
+            f"bv*[height<={h}][vcodec^=avc]+ba/bv*[height<={h}]+ba/bv*+ba"
         )
     return (
-        f"bv*[height<={h}][vcodec^=avc1][url!*=akamaized]+ba[ext=m4a][url!*=akamaized]/"
-        f"b[height<={h}][vcodec^=avc1][url!*=akamaized]/"
+        f"bv*[height<={h}][vcodec^=avc][url!*=akamaized]+ba[ext=m4a][url!*=akamaized]/"
+        f"bv*[height<={h}][vcodec^=avc][url!*=akamaized]+ba[url!*=akamaized]/"
+        f"bv*[height<={h}][vcodec*=h264][url!*=akamaized]+ba[url!*=akamaized]/"
+        f"b[height<={h}][vcodec^=avc][url!*=akamaized]/"
+        f"b[height<={h}][vcodec*=h264][url!*=akamaized]/"
+        f"bv*[height<={h}][vcodec^=avc]+ba[ext=m4a]/"
+        f"bv*[height<={h}][vcodec^=avc]+ba/"
+        f"bv*[height<={h}][vcodec*=h264]+ba/"
+        f"b[height<={h}][vcodec^=avc]/"
+        f"b[height<={h}][vcodec*=h264]/"
         f"bv*[height<={h}][url!*=akamaized]+ba[url!*=akamaized]/"
-        f"bv*[height<={h}][vcodec^=avc1]+ba[ext=m4a]/"
-        f"b[height<={h}][vcodec^=avc1]/"
         f"bv*[height<={h}]+ba/"
         f"b[height<={h}]/"
         "bv*+ba/b"
@@ -439,36 +471,56 @@ def _extract_with_opts(url: str, opts: dict) -> tuple[dict, YoutubeDL]:
         return info, ydl
 
 
+def _cache_put(key: tuple[str, bool, str], result: dict) -> dict:
+    if result and not result.get("is_live"):
+        now = time.time()
+        if len(_RESOLVE_CACHE) > 64:
+            for k, (ts, _) in list(_RESOLVE_CACHE.items()):
+                if now - ts > _RESOLVE_CACHE_TTL:
+                    _RESOLVE_CACHE.pop(k, None)
+            if len(_RESOLVE_CACHE) > 64:
+                _RESOLVE_CACHE.clear()
+        _RESOLVE_CACHE[key] = (now, copy.deepcopy(result))
+    return result
+
+
 def resolve(url: str, _depth: int = 0, prefer_muxed: bool = False) -> dict:
     url = normalize_url(url)
+    cookies_path = config.get_cookies_path()
+    cache_key = (url, bool(prefer_muxed), cookies_path or "")
+    if _depth == 0:
+        cached = _RESOLVE_CACHE.get(cache_key)
+        if cached and (time.time() - cached[0]) < _RESOLVE_CACHE_TTL:
+            return copy.deepcopy(cached[1])
 
     # Liên kết media trực tiếp (.mp4/.m3u8/.webm/.mp3...) công khai: thăm dò nhanh bằng ffprobe
     if is_direct_media_url(url):
         direct = _resolve_direct_media(url)
         if direct:
-            return direct
+            return _cache_put(cache_key, direct)
 
     # Douyin: ưu tiên giải mã trang chia sẻ di động công khai (không cần đăng nhập / cookies)
     if _is_douyin(url):
         dy = _resolve_douyin_public(url)
         if dy:
-            return dy
+            return _cache_put(cache_key, dy)
 
     yt_id = extract_youtube_id(url)
-    cookies_path = config.get_cookies_path()
 
     # Trên máy chủ đám mây (Render/Koyeb) không có cookies YouTube: bỏ qua 15-20s chờ yt-dlp bị chặn IP,
-    # vào thẳng YouTube Native HD + Gemini AI chỉ trong ~0.4 giây!
+    # vào thẳng YouTube Native HD + Gemini AI chỉ trong ~0.3 giây!
     if yt_id and not cookies_path and config.get_gemini_key() and (os.getenv("RENDER") or os.getenv("KOYEB_APP_NAME") or os.getenv("SPACE_ID")):
         fast_yt = _youtube_oembed_info(yt_id)
         if not fast_yt.get("is_live"):
-            return fast_yt
+            return _cache_put(cache_key, fast_yt)
 
     base_opts = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
         "skip_download": True,
+        "writesubtitles": False,
+        "writeautomaticsub": False,
         "format": _format_selector(prefer_muxed=prefer_muxed),
         "socket_timeout": 12 if yt_id else 18,
         "js_runtimes": {"deno": {}, "node": {}},
@@ -585,10 +637,10 @@ def resolve(url: str, _depth: int = 0, prefer_muxed: bool = False) -> dict:
 
     if not streams:
         if yt_id and config.get_gemini_key():
-            return _youtube_oembed_info(yt_id)
+            return _cache_put(cache_key, _youtube_oembed_info(yt_id))
         raise ResolveError("Không tìm thấy luồng video phát được từ đường dẫn này.")
 
-    return {
+    return _cache_put(cache_key, {
         "title": info.get("title") or "Video",
         "thumbnail": info.get("thumbnail"),
         "duration": info.get("duration"),
@@ -599,4 +651,12 @@ def resolve(url: str, _depth: int = 0, prefer_muxed: bool = False) -> dict:
         "resolved_url": url,
         "youtube_id": yt_id,
         "streams": streams,
-    }
+    })
+
+
+def invalidate_cache(url: str) -> None:
+    """Xoá cache resolve khi CDN trả 403 hoặc URL luồng hết hạn."""
+    norm = normalize_url(url)
+    for k in list(_RESOLVE_CACHE.keys()):
+        if k[0] == norm:
+            _RESOLVE_CACHE.pop(k, None)

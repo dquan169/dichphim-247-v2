@@ -68,15 +68,50 @@ _client_key = None
 _model_cooldown: dict[str, float] = {}
 _whisper_model = None
 _whisper_lock = threading.Lock()
+_MT_CLIENT: httpx.AsyncClient | None = None
 
 GEMINI_MODEL_CHAIN = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-3.5-flash",
     "gemini-3.6-flash",
-    "gemini-3.7-flash",
     "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-2.5-flash-lite",
 ]
+
+
+def _get_mt_client() -> httpx.AsyncClient:
+    global _MT_CLIENT
+    if _MT_CLIENT is None or _MT_CLIENT.is_closed:
+        _MT_CLIENT = httpx.AsyncClient(
+            timeout=httpx.Timeout(14.0, connect=6.0),
+            limits=httpx.Limits(max_connections=16, max_keepalive_connections=10, keepalive_expiry=55.0),
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+    return _MT_CLIENT
+
+
+def _gemini_gen_config(model_name: str, temperature: float = 0.22) -> types.GenerateContentConfig:
+    """Cấu hình sinh JSON tối ưu độ trễ cho từng thế hệ Gemini (3.5-lite/3.6 dùng MINIMAL, 3.8/4 dùng LOW tránh 400)."""
+    cfg: dict = dict(
+        response_mime_type="application/json",
+        response_schema=SCHEMA,
+    )
+    m = (model_name or "").lower()
+    # Gemini 3.5+ / 3.6+ / 3.8+ / 4.x đã ngừng dùng temperature; chỉ gửi cho bản 2.5 / 3.1 cũ
+    if "2.5" in m or "3.1" in m:
+        cfg["temperature"] = temperature
+
+    budget = config.GEMINI_THINKING_BUDGET
+    if budget is not None:
+        cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=budget)
+    elif "2.5-flash" in m and "lite" not in m:
+        cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+    elif any(k in m for k in ("3.8-flash", "3.7-flash", "gemini-4")):
+        cfg["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
+    elif "3." in m or "flash" in m:
+        cfg["thinking_config"] = types.ThinkingConfig(thinking_level="MINIMAL")
+    return types.GenerateContentConfig(**cfg)
 
 _HALLUCINATION_RE_STRS = (
     "amara.org", "subtitles by", "优优独播剧场", "字幕由", "字幕提供",
@@ -138,35 +173,22 @@ def client() -> genai.Client:
 
 def _prompt(duration: float, target: str, context: list[dict], title: str | None) -> str:
     tgt = LANG_NAMES.get(target, target)
-    ctx = "\n".join(f"- {c['text']} => {c['tr']}" for c in context[-8:]) or "(none)"
+    ctx = "\n".join(f"- {c['text']} => {c['tr']}" for c in context[-6:]) or "(none)"
     viet = (
-        "\nFor Vietnamese ('vi'): write crisp, expressive, lip-sync-ready spoken Vietnamese like a top film dubbing director "
-        "(thuyết minh phim khớp khẩu hình, tự nhiên, giàu cảm xúc, tuyệt đối không dịch máy dài dòng). "
-        "CRITICAL LIP-SYNC SYLLABLE BUDGET: match each translated line's spoken length tightly to its [start, end] duration — "
-        "aim for ~4.0–4.6 Vietnamese syllables per second (e.g., 1.0s ≈ 4–5 words, 2.0s ≈ 8–9 words, 3.0s ≈ 12–13 words) so the voice actor opens and closes their mouth in exact sync with the original speaker. "
-        "Use authentic pronouns (ta/ngươi, lão tử, huynh/đệ, tiểu tử, phu tử, công tử, tiểu thư for historical/anime; anh/em, tôi/cậu, mình/bạn, ông/bà for modern) consistent with relationships; keep Chinese proper names in Hán-Việt reading. "
-        "Avoid stiff verbose fillers ('bạn thậm chí không thể', 'một cách...', 'việc...')."
+        "\nVietnamese ('vi'): natural, expressive film-dubbing speech (NO stiff literal translation). "
+        "Lip-sync budget: ~4.0–4.6 syllables/sec to match [start, end] tightly. "
+        "Authentic pronouns (ta/ngươi, huynh/đệ, công tử/tiểu thư for historical/anime; anh/em, tôi/cậu for modern); Chinese names in Hán-Việt."
         if target == "vi" else ""
     )
-    return f"""You are a master lip-sync film dubbing scriptwriter and dialogue transcriber.
-The attached audio is a {duration:.2f}-second clip cut from a longer video{f' titled "{title}"' if title else ''}.
-It may start or end mid-sentence.
-
-CRITICAL RULES — SPOKEN DIALOGUE ONLY & STRICT LIP-SYNC TIMING:
-1. Auto-detect the spoken language.
-2. Transcribe ONLY SPOKEN human dialogue, character lines, interjections ("Hả?", "Đi thôi!"), whispers, shouts, off-screen/phone speech, and spoken narration/commentary (set "is_singing": false).
-3. STRICTLY SKIP ALL SINGING & BACKGROUND SONG LYRICS (BỎ QUA HOÀN TOÀN NHẠC HÁT NỀN):
-   - DO NOT transcribe, translate, or dub any singing, song lyrics, OST/theme songs, background music with vocals, chorus, rap over music, or humming.
-   - If a vocal is sung or part of a background song, OMIT IT completely (or if uncertain, set "is_singing": true so it will be skipped).
-   - If a character is SPEAKING over background music/singing, transcribe ONLY the spoken dialogue and completely ignore the background song lyrics.
-   - If the entire clip is pure music, singing, sound effects, or silence with ZERO spoken dialogue, return an empty "segments" array.
-4. STRICT LIP-SYNC TIMESTAMPS (KHỚP KHẨU HÌNH):
-   - "start" MUST mark the exact instant the speaker begins speaking (mouth opens), and "end" MUST mark the exact instant the speaker finishes speaking (mouth closes), accurate to 0.05s within [0, {duration:.2f}], non-overlapping, chronological.
-   - NEVER bundle a pause longer than 0.35s inside one segment — split whenever the speaker pauses/closes their mouth into crisp single-line clauses (1.0–3.8 seconds, ideally <= 12 words).
-5. Translate each spoken segment into {tgt} so its spoken duration matches [start, end] tightly (lip-synced, natural, emotionally faithful).{viet}
-6. Identify each speaker's apparent gender ("male", "female", or "unknown") and delivery tone ("normal", "calm", "excited", "angry", "sad", "whisper", or "narrator").
-
-Previous spoken dialogue (maintain character pronouns, names and continuity):
+    return f"""Lip-sync film dubbing transcriber & translator. Audio clip: {duration:.2f}s{f' from "{title}"' if title else ''} (may start/end mid-sentence).
+Rules:
+1. Detect spoken language (Vietnamese name in "language").
+2. Transcribe ONLY spoken dialogue/narration/interjections/whispers/shouts ("is_singing": false).
+3. SKIP ALL singing, song lyrics, OST/background vocals, chorus, humming (omit or mark "is_singing": true). If speech occurs over a song, transcribe ONLY speech. If no speech, return segments: [].
+4. Timestamps [start, end] in [0, {duration:.2f}], accurate to 0.05s (mouth open → close), non-overlapping, chronological. Split pauses >0.35s into 1.0–3.8s clauses (<=12 words).
+5. Translate concisely into lip-synced {tgt} matching [start, end].{viet}
+6. Set speaker gender (male/female/unknown) and tone (normal/calm/excited/angry/sad/whisper/narrator).
+Context:
 {ctx}"""
 
 
@@ -182,25 +204,14 @@ async def _gemini_transcribe_translate(audio_mp3: bytes, duration: float, target
                 _prompt(duration, target, context, title)]
     last = None
     for model_name in candidates:
-        cfg = dict(
-            response_mime_type="application/json",
-            response_schema=SCHEMA,
-            temperature=0.22,
-        )
-        budget = config.GEMINI_THINKING_BUDGET
-        if budget is not None:
-            cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=budget)
-        elif "2.5-flash" in model_name and "lite" not in model_name:
-            cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
-        elif "flash" in model_name and "lite" not in model_name:
-            cfg["thinking_config"] = types.ThinkingConfig(thinking_level="MINIMAL")
+        gen_cfg = _gemini_gen_config(model_name, temperature=0.22)
 
         try:
             resp = await asyncio.wait_for(
                 client().aio.models.generate_content(
                     model=model_name, contents=contents,
-                    config=types.GenerateContentConfig(**cfg)),
-                timeout=42)
+                    config=gen_cfg),
+                timeout=38)
             data = json.loads(resp.text or "{}")
             cleaned = []
             for s in data.get("segments") or []:
@@ -318,32 +329,21 @@ async def transcribe_translate_youtube_chunk(
         raise GeminiError("Tất cả mô hình Gemini hiện đã hết hạn mức tạm thời.")
 
     tgt = LANG_NAMES.get(target, target)
-    ctx = "\n".join(f"- {c['text']} => {c['tr']}" for c in context[-8:]) or "(none)"
+    ctx = "\n".join(f"- {c['text']} => {c['tr']}" for c in context[-6:]) or "(none)"
     viet = (
-        "\nFor Vietnamese ('vi'): write crisp, expressive, lip-sync-ready spoken Vietnamese like a seasoned Vietnamese film "
-        "dubbing director (thuyết minh khớp khẩu hình, tự nhiên, giàu cảm xúc). "
-        "Match syllable length tightly to each [start, end] window (~4.0–4.6 Vietnamese syllables/sec) so the voice starts when the speaker opens their mouth and stops when they close it. "
-        "Keep Chinese proper names in Hán-Việt reading."
+        "\nVietnamese ('vi'): natural, expressive film-dubbing speech. "
+        "Lip-sync budget: ~4.0–4.6 syllables/sec matching [start, end] tightly; Chinese names in Hán-Việt."
         if target == "vi" else ""
     )
-    prompt = f"""You are a master lip-sync film dubbing scriptwriter and dialogue transcriber.
-Listen carefully to SPOKEN dialogue and narration ONLY in this {dur:.1f}-second YouTube segment (covering video timeline {start_s:.1f}s to {end_s:.1f}s{f' of "{title}"' if title else ''}).
-
-CRITICAL RULES — SPOKEN DIALOGUE ONLY & STRICT LIP-SYNC TIMING:
-1. Auto-detect the spoken language and output its Vietnamese name (e.g. "Tiếng Trung", "Tiếng Anh", "Tiếng Nhật", "Tiếng Hàn", "Tiếng Việt").
-2. Transcribe ONLY SPOKEN dialogue, character speech, and spoken narration/commentary (set "is_singing": false).
-3. STRICTLY SKIP ALL SINGING & BACKGROUND SONG LYRICS:
-   - DO NOT transcribe, translate, or dub any singing, song lyrics, OST/theme songs, chorus, background vocal music, or humming.
-   - If a vocal is sung or part of a background song, OMIT IT completely (or mark "is_singing": true).
-   - If someone speaks over background music/singing, transcribe ONLY the spoken words.
-   - Return an empty "segments" array if the segment contains only music, singing, or silence with zero spoken dialogue.
-4. STRICT LIP-SYNC TIMESTAMPS:
-   - "start" = exact speech onset (mouth opens), "end" = exact speech offset (mouth closes), in seconds RELATIVE to the start of this clip (between 0.0 and {dur:.1f}), accurate to 0.05s, non-overlapping, chronological.
-   - Split whenever the speaker pauses (> 0.35s) into short single-line clauses (1.0–4.0 seconds).
-5. Translate each spoken line into concise, natural, emotionally faithful {tgt} matching the exact speaking duration.{viet}
-6. Identify apparent speaker gender ("male", "female", or "unknown") and delivery tone ("normal", "calm", "excited", "angry", "sad", "whisper", or "narrator").
-
-Previous spoken dialogue (maintain character pronouns and continuity):
+    prompt = f"""Lip-sync film dubbing transcriber & translator for this {dur:.1f}s YouTube clip ({start_s:.1f}s–{end_s:.1f}s{f' of "{title}"' if title else ''}).
+Rules:
+1. Detect spoken language (Vietnamese name in "language").
+2. Transcribe ONLY spoken dialogue/narration ("is_singing": false).
+3. SKIP ALL singing, song lyrics, OST/background vocals, chorus, humming (omit or mark "is_singing": true). If speech occurs over music, transcribe ONLY speech. If no speech, return segments: [].
+4. Timestamps [start, end] RELATIVE to clip start (0.0 to {dur:.1f}), accurate to 0.05s (mouth open → close), non-overlapping, chronological. Split pauses >0.35s into 1.0–4.0s clauses.
+5. Translate concisely into lip-synced {tgt} matching [start, end].{viet}
+6. Set speaker gender (male/female/unknown) and tone (normal/calm/excited/angry/sad/whisper/narrator).
+Context:
 {ctx}"""
 
     part = types.Part(
@@ -357,25 +357,14 @@ Previous spoken dialogue (maintain character pronouns and continuity):
     contents = [part, prompt]
     last = None
     for model_name in candidates:
-        cfg = dict(
-            response_mime_type="application/json",
-            response_schema=SCHEMA,
-            temperature=0.2,
-        )
-        budget = config.GEMINI_THINKING_BUDGET
-        if budget is not None:
-            cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=budget)
-        elif "2.5-flash" in model_name and "lite" not in model_name:
-            cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
-        elif "flash" in model_name and "lite" not in model_name:
-            cfg["thinking_config"] = types.ThinkingConfig(thinking_level="MINIMAL")
+        gen_cfg = _gemini_gen_config(model_name, temperature=0.2)
 
         try:
             resp = await asyncio.wait_for(
                 client().aio.models.generate_content(
                     model=model_name, contents=contents,
-                    config=types.GenerateContentConfig(**cfg)),
-                timeout=48,
+                    config=gen_cfg),
+                timeout=44,
             )
             data = json.loads(resp.text or "{}")
             if isinstance(data, list):
@@ -466,46 +455,58 @@ def _to_mono_16k(pcm_stereo: np.ndarray | None) -> np.ndarray:
     return np.interp(x_new, x_old, mono).astype(np.float32)
 
 
-def analyze_voice_prosody(pcm_stereo_slice: np.ndarray | None, text: str = "") -> dict:
-    """Đo đặc trưng giọng gốc bằng FFT autocorrelation siêu tốc (<2ms/câu) có khử hài bậc 2
+_PROSODY_WIN = 640
+_PROSODY_HANN = np.hanning(_PROSODY_WIN).astype(np.float32)
+
+
+def analyze_voice_prosody(pcm_stereo_slice: np.ndarray | None, text: str = "", *, need_f0: bool = True) -> dict:
+    """Đo đặc trưng giọng gốc bằng FFT autocorrelation vector hoá theo lô (<0.5ms/câu) có khử hài bậc 2
     để giọng thuyết minh bám sát thần thái, độ trầm bổng và âm lượng lời gốc mà không chiếm CPU.
     """
     if pcm_stereo_slice is None or len(pcm_stereo_slice) == 0:
         return {"gender": "unknown", "f0": 0.0, "rms": 0.0}
 
-    # Chỉ cần tối đa 2.2 giây đầu để đo F0 & RMS chính xác (giảm >60% toán học trên câu dài)
     max_in = int(2.2 * config.SAMPLE_RATE)
     sub_pcm = pcm_stereo_slice[:max_in] if len(pcm_stereo_slice) > max_in else pcm_stereo_slice
+    if not need_f0:
+        mono_raw = 0.5 * (sub_pcm[:, 0] + sub_pcm[:, 1])
+        rms = float(np.sqrt(np.mean(mono_raw * mono_raw))) if len(mono_raw) else 0.0
+        return {"gender": "unknown", "f0": 0.0, "rms": round(rms, 4)}
+
     mono_16k = _to_mono_16k(sub_pcm)
     rms = float(np.sqrt(np.mean(mono_16k * mono_16k))) if len(mono_16k) else 0.0
 
     sr = 16000
-    win = int(0.04 * sr)   # 640
-    hop = int(0.04 * sr)   # 40ms hop -> giảm 2x số khung, vẫn thừa đủ lấy trung vị F0
-    nfft = 1024            # >= 2*win cho tương quan tuyến tính chính xác qua FFT
-    f0s: list[float] = []
-    if len(mono_16k) >= win:
+    win = _PROSODY_WIN  # 640 (40ms)
+    nfft = 1024
+    f0s: np.ndarray = np.empty(0, dtype=np.float32)
+    n_frames = len(mono_16k) // win
+    if n_frames > 0:
         min_lag, max_lag = int(sr / 325), int(sr / 75)
-        hann = np.hanning(win).astype(np.float32)
-        for start in range(0, len(mono_16k) - win + 1, hop):
-            frame = mono_16k[start:start + win]
-            if float(np.sqrt(np.mean(frame * frame))) < 0.014:
-                continue
-            frame = (frame - frame.mean()) * hann
-            spec = np.fft.rfft(frame, n=nfft)
-            corr = np.fft.irfft(spec * np.conj(spec), n=nfft)[:max_lag + 1]
-            if corr[0] <= 1e-6:
-                continue
-            norm = corr / corr[0]
-            sub = norm[min_lag:max_lag]
-            if len(sub) == 0:
-                continue
-            pk = int(np.argmax(sub)) + min_lag
-            # Khử lỗi bắt nhầm hài bậc 2 (2*F0) khiến giọng nam trầm bị nhận nhầm thành giọng nữ
-            if pk * 2 < max_lag and norm[pk * 2] >= norm[pk] * 0.76:
-                pk = pk * 2
-            if norm[pk] > 0.30:
-                f0s.append(sr / pk)
+        frames = mono_16k[: n_frames * win].reshape(n_frames, win)
+        frame_rms = np.sqrt(np.mean(frames * frames, axis=1))
+        active = frames[frame_rms >= 0.014]
+        if len(active) > 0:
+            active = (active - active.mean(axis=1, keepdims=True)) * _PROSODY_HANN[None, :]
+            spec = np.fft.rfft(active, n=nfft, axis=1)
+            corr = np.fft.irfft(spec * np.conj(spec), n=nfft, axis=1)[:, : max_lag + 1]
+            c0 = corr[:, 0]
+            valid = c0 > 1e-6
+            if np.any(valid):
+                norm = corr[valid] / c0[valid, None]
+                sub = norm[:, min_lag:max_lag]
+                if sub.shape[1] > 0:
+                    pks = np.argmax(sub, axis=1) + min_lag
+                    rows = np.arange(len(pks))
+                    # Khử lỗi bắt nhầm hài bậc 2 (2*F0) khiến giọng nam trầm bị nhận nhầm thành giọng nữ
+                    dbl = pks * 2
+                    can_dbl = dbl < max_lag
+                    safe_dbl = np.where(can_dbl, dbl, 0)
+                    use_dbl = can_dbl & (norm[rows, safe_dbl] >= norm[rows, pks] * 0.76)
+                    pks = np.where(use_dbl, safe_dbl, pks)
+                    keep = norm[rows, pks] > 0.30
+                    if np.any(keep):
+                        f0s = (sr / pks[keep]).astype(np.float32)
 
     med_f0 = float(np.median(f0s)) if len(f0s) >= 2 else 0.0
     p25_f0 = float(np.percentile(f0s, 25)) if len(f0s) >= 2 else 0.0
@@ -705,24 +706,43 @@ def _whisper_run(
 
     with _whisper_lock:
         model = _get_whisper()
-        segs_iter, info = model.transcribe(
-            mono_16k,
-            beam_size=2,
-            word_timestamps=True,
-            initial_prompt=init_p,
-            vad_filter=True,
-            vad_parameters=dict(
-                threshold=0.34,
-                min_speech_duration_ms=110,
-                min_silence_duration_ms=180,
-                speech_pad_ms=120,
-            ),
-            no_speech_threshold=0.72,
-            compression_ratio_threshold=2.3,
-            repetition_penalty=1.15,
-            no_repeat_ngram_size=3,
-            condition_on_previous_text=False,
-        )
+        clip_ts: list[float] = []
+        for a, b in speech_spans:
+            clip_ts.extend([a, b])
+        try:
+            # Tái sử dụng trực tiếp speech_spans từ Silero VAD đã tính ở trên → bỏ hẳn lượt chạy Silero VAD trùng thứ 2!
+            segs_iter, info = model.transcribe(
+                mono_16k,
+                beam_size=1,
+                word_timestamps=True,
+                initial_prompt=init_p,
+                vad_filter=False,
+                clip_timestamps=clip_ts,
+                no_speech_threshold=0.72,
+                compression_ratio_threshold=2.3,
+                repetition_penalty=1.15,
+                no_repeat_ngram_size=3,
+                condition_on_previous_text=False,
+            )
+        except TypeError:
+            segs_iter, info = model.transcribe(
+                mono_16k,
+                beam_size=1,
+                word_timestamps=True,
+                initial_prompt=init_p,
+                vad_filter=True,
+                vad_parameters=dict(
+                    threshold=0.34,
+                    min_speech_duration_ms=110,
+                    min_silence_duration_ms=180,
+                    speech_pad_ms=120,
+                ),
+                no_speech_threshold=0.72,
+                compression_ratio_threshold=2.3,
+                repetition_penalty=1.15,
+                no_repeat_ngram_size=3,
+                condition_on_previous_text=False,
+            )
         collected = [_seg_to_dict(s) for s in segs_iter if (s.text or "").strip()]
         lang_code = getattr(info, "language", None) or ""
 
@@ -735,7 +755,7 @@ def _whisper_run(
                 continue
             gap_iter, info_g = model.transcribe(
                 sl_16k,
-                beam_size=2,
+                beam_size=1,
                 word_timestamps=True,
                 initial_prompt=init_p,
                 vad_filter=False,
@@ -878,26 +898,26 @@ async def _free_translate_lines(
     prepped = [_preprocess_source_for_mt(t) for t in texts]
     joined = "\n".join(prepped)
     raw_out: list[str] = []
-    async with httpx.AsyncClient(timeout=14.0, headers={"User-Agent": "Mozilla/5.0"}) as hc:
-        r = await hc.get(
-            "https://clients5.google.com/translate_a/t",
-            params={"client": "dict-chrome-ex", "sl": "auto", "tl": tl, "q": joined},
-        )
-        r.raise_for_status()
-        payload = r.json()
-        first = payload[0]
-        translated_block = first[0] if isinstance(first, list) else str(first)
-        parts = [p.strip() for p in translated_block.split("\n")]
-        if len(parts) == len(texts):
-            raw_out = parts
-        else:
-            for p in prepped:
-                ri = await hc.get(
-                    "https://clients5.google.com/translate_a/t",
-                    params={"client": "dict-chrome-ex", "sl": "auto", "tl": tl, "q": p},
-                )
-                pi = ri.json()[0]
-                raw_out.append((pi[0] if isinstance(pi, list) else str(pi)).strip())
+    hc = _get_mt_client()
+    r = await hc.get(
+        "https://clients5.google.com/translate_a/t",
+        params={"client": "dict-chrome-ex", "sl": "auto", "tl": tl, "q": joined},
+    )
+    r.raise_for_status()
+    payload = r.json()
+    first = payload[0]
+    translated_block = first[0] if isinstance(first, list) else str(first)
+    parts = [p.strip() for p in translated_block.split("\n")]
+    if len(parts) == len(texts):
+        raw_out = parts
+    else:
+        for p in prepped:
+            ri = await hc.get(
+                "https://clients5.google.com/translate_a/t",
+                params={"client": "dict-chrome-ex", "sl": "auto", "tl": tl, "q": p},
+            )
+            pi = ri.json()[0]
+            raw_out.append((pi[0] if isinstance(pi, list) else str(pi)).strip())
 
     if target == "vi":
         return [_polish_vi_dub(tr, src, is_historical) for tr, src in zip(raw_out, texts)]
@@ -961,11 +981,12 @@ async def translate_title(title: str | None, target: str = "vi") -> str | None:
     if key in _TITLE_CACHE:
         return _TITLE_CACHE[key]
     try:
-        async with httpx.AsyncClient(timeout=6.0) as hc:
-            r = await hc.get(
-                "https://translate.googleapis.com/translate_a/single",
-                params={"client": "gtx", "sl": "auto", "tl": tl, "dt": "t", "q": raw[:280]},
-            )
+        hc = _get_mt_client()
+        r = await hc.get(
+            "https://translate.googleapis.com/translate_a/single",
+            params={"client": "gtx", "sl": "auto", "tl": tl, "dt": "t", "q": raw[:280]},
+            timeout=6.0,
+        )
         if r.status_code != 200:
             return None
         data = r.json()

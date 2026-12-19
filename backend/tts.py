@@ -19,11 +19,13 @@ from . import config, media
 
 log = logging.getLogger("dichphim.tts")
 SR = media.SR
+VSR = media.VOICE_SR  # 24kHz mono gốc của Edge TTS / BytePlus & đầu ra voice_*.mp3 (nhẹ hơn 3.7x!)
 
-# Cho phép 8 kết nối WebSocket song song tới Bing TTS & HTTP keep-alive tới BytePlus TTS
-_WS_SEM = asyncio.Semaphore(8)
-_BP_SEM = asyncio.Semaphore(6)
+# Cho phép 16 kết nối WebSocket song song tới Bing TTS & 10 HTTP keep-alive tới BytePlus TTS
+_WS_SEM = asyncio.Semaphore(16)
+_BP_SEM = asyncio.Semaphore(10)
 _BP_CLIENT: httpx.AsyncClient | None = None
+_GTTS_CLIENT: httpx.AsyncClient | None = None
 _BP_SPEAKER_COOLDOWN: dict[str, float] = {}
 _BP_AUTH_COOLDOWN_UNTIL: float = 0.0
 _PREVIEW_CACHE: dict[tuple[str, str, float], bytes] = {}
@@ -635,6 +637,17 @@ def _split_gtts_chunks(text: str, limit: int = 165) -> list[str]:
     return parts or [text[:limit]]
 
 
+def _get_gtts_client() -> httpx.AsyncClient:
+    global _GTTS_CLIENT
+    if _GTTS_CLIENT is None or _GTTS_CLIENT.is_closed:
+        _GTTS_CLIENT = httpx.AsyncClient(
+            timeout=httpx.Timeout(12.0, connect=6.0),
+            limits=httpx.Limits(max_connections=16, max_keepalive_connections=10, keepalive_expiry=55.0),
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+        )
+    return _GTTS_CLIENT
+
+
 async def _synth_gtts_mp3_bytes(text: str, lang: str = "vi") -> bytes:
     """Tổng hợp giọng Chị Google chuẩn TikTok/CapCut (tự dự phòng sang Hoài My nếu Google tạm nghẽn)."""
     clean = _clean_for_tts(text)
@@ -644,18 +657,15 @@ async def _synth_gtts_mp3_bytes(text: str, lang: str = "vi") -> bytes:
     chunks = _split_gtts_chunks(clean)
     buf = bytearray()
     try:
-        async with httpx.AsyncClient(
-            timeout=12.0,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
-        ) as hc:
-            for part in chunks:
-                r = await hc.get(
-                    "https://translate.google.com/translate_tts",
-                    params={"ie": "UTF-8", "tl": tl, "client": "tw-ob", "q": part},
-                )
-                if r.status_code != 200 or len(r.content) < 200:
-                    raise RuntimeError(f"gtts HTTP {r.status_code}")
-                buf += r.content
+        hc = _get_gtts_client()
+        for part in chunks:
+            r = await hc.get(
+                "https://translate.google.com/translate_tts",
+                params={"ie": "UTF-8", "tl": tl, "client": "tw-ob", "q": part},
+            )
+            if r.status_code != 200 or len(r.content) < 200:
+                raise RuntimeError(f"gtts HTTP {r.status_code}")
+            buf += r.content
         if buf:
             return bytes(buf)
     except Exception as e:
@@ -898,24 +908,21 @@ async def preview_mp3(preset_id: str, dub_style: str = "natural", dub_speed: flo
         bp_rate = int(max(-40, min(80, style["rate_bias"] + speed_delta)))
         bp_raw = await _synth_byteplus_mp3(sample_text, str(bv_code), rate=bp_rate, pitch_hz=style["pitch_bias"], lang="vi")
         if bp_raw:
-            pcm = media.trim_silence(await media.decode_audio(bp_raw))
+            pcm = media.trim_silence(await media.decode_audio(bp_raw, sr=VSR, mono=True), sr=VSR)
             if len(pcm) > 0:
                 pcm = media.master_voice_pcm(pcm, target_rms=0.20, peak_limit=0.94)
-                data = await media.run([
-                    "ffmpeg", "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "pipe:0",
-                    "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "48k", "-f", "mp3", "-",
-                ], input=pcm.astype(np.float32).tobytes())
+                data = await media.encode_mp3_bytes(pcm, mono=True, bitrate="48k", src_sr=VSR)
 
     if not data:
         if preset.get("ai_fx") or preset["voice"] == GTTS_MARKER:
             raw = await _synth_mp3_bytes(sample_text, preset["voice"], rate=rate, pitch_hz=pitch, lang="vi")
             gtts_tempo = spd if (preset["voice"] == GTTS_MARKER and abs(spd - 1.0) > 0.02) else None
-            pcm = media.trim_silence(await media.decode_audio_with_fx(raw, ai_fx=preset.get("ai_fx"), tempo=gtts_tempo))
+            pcm = media.trim_silence(
+                await media.decode_audio_with_fx(raw, ai_fx=preset.get("ai_fx"), tempo=gtts_tempo, sr=VSR, mono=True),
+                sr=VSR,
+            )
             pcm = media.master_voice_pcm(pcm, target_rms=0.20, peak_limit=0.94)
-            data = await media.run([
-                "ffmpeg", "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "pipe:0",
-                "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "48k", "-f", "mp3", "-",
-            ], input=pcm.astype(np.float32).tobytes())
+            data = await media.encode_mp3_bytes(pcm, mono=True, bitrate="48k", src_sr=VSR)
         else:
             data = await _synth_mp3_bytes(sample_text, preset["voice"], rate=rate, pitch_hz=pitch, lang="vi")
     if data:
@@ -939,8 +946,12 @@ async def synth_fit(
     tone: str = "normal",
     ai_fx: str | None = None,
     bv_speaker: str | None = None,
+    defer_fx: bool = False,
 ) -> np.ndarray:
-    """Tổng hợp câu thuyết minh khớp sát khẩu hình (lip-sync): ưu tiên BytePlus BV gốc nếu đã cấu hình, tự dự phòng Edge Neural + FX."""
+    """Tổng hợp câu thuyết minh khớp sát khẩu hình (lip-sync) ở định dạng 24kHz mono siêu nhẹ (nhanh hơn ~4x):
+    ưu tiên BytePlus BV gốc nếu đã cấu hình, tự dự phòng Edge Neural + FX PyAV in-process.
+    Trả về mảng 1D float32 ở tần số VSR (24000 Hz).
+    """
     avail = max(avail, 0.38)
     orig = max(0.32, orig_dur if orig_dur is not None else avail)
     spd = round(min(1.50, max(0.75, float(dub_speed or 1.0))), 2)
@@ -978,31 +989,32 @@ async def synth_fit(
     if not raw:
         raw = await _synth_mp3_bytes(text, voice, rate=rate, pitch_hz=pitch_hz, lang=lang)
     if not raw:
-        return np.zeros((0, 2), np.float32)
+        return np.zeros((0,), np.float32)
 
     if used_byteplus:
-        pcm = media.trim_silence(await media.decode_audio(raw))
+        pcm = media.trim_silence(await media.decode_audio(raw, sr=VSR, mono=True), sr=VSR)
     else:
         gtts_tempo = spd if (voice == GTTS_MARKER and abs(spd - 1.0) > 0.02) else None
-        pcm = media.trim_silence(await media.decode_audio_with_fx(raw, ai_fx=ai_fx, tempo=gtts_tempo))
+        line_fx = None if (defer_fx and media.fx_is_time_invariant(ai_fx)) else ai_fx
+        pcm = media.trim_silence(
+            await media.decode_audio_with_fx(raw, ai_fx=line_fx, tempo=gtts_tempo, sr=VSR, mono=True),
+            sr=VSR,
+        )
     if len(pcm) == 0:
         return pcm
 
-    d = len(pcm) / SR
-    max_tempo = 1.48 if voice == GTTS_MARKER else 1.40
-    # Nén nhẹ nhịp nếu lời đọc dài hơn khung khẩu hình (lip_target) để không nói thừa sau khi nhân vật khép miệng
+    # Gộp tính tốc độ atempo vào DUY NHẤT 1 lượt (không chạy 2 lượt atempo liên tiếp!)
+    d = len(pcm) / VSR
+    max_tempo = 1.48 if voice == GTTS_MARKER else 1.42
+    tempo = 1.0
     if d > lip_target * 1.02:
-        tempo = min(d / lip_target, max_tempo)
-        if tempo > 1.02:
-            pcm = await media.atempo(pcm, tempo)
-            d = len(pcm) / SR
+        tempo = max(tempo, min(d / lip_target, max_tempo))
+    if (d / tempo) > avail * 1.01:
+        tempo = max(tempo, min(d / avail, 1.55))
+    if tempo > 1.02:
+        pcm = await media.atempo(pcm, tempo, sr=VSR)
 
-    if d > avail * 1.01:
-        tempo2 = min(d / avail, 1.35)
-        if tempo2 > 1.02:
-            pcm = await media.atempo(pcm, tempo2)
-
-    max_len = int((avail + 0.04) * SR)
+    max_len = int((avail + 0.04) * VSR)
     if len(pcm) > max_len:
         pcm = pcm[:max_len].copy()
-    return media.shape_voice_clip(pcm, fade_in_s=0.008, fade_out_s=0.032)
+    return media.shape_voice_clip(pcm, fade_in_s=0.008, fade_out_s=0.032, sr=VSR)
