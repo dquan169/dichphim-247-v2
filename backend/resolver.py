@@ -1,8 +1,13 @@
-"""Lấy link luồng video trực tiếp từ YouTube, Facebook, Bilibili, TikTok, Douyin, Twitch... bằng yt-dlp
+"""Lấy link luồng video trực tiếp từ YouTube, Facebook, Bilibili, TikTok, Douyin, Twitch, Vimeo, Dailymotion
+và liên kết media trực tiếp (.mp4/.m3u8/.mp3...) bằng yt-dlp + ffprobe,
 kèm bộ giải mã Douyin công khai (iesdouyin) và nhận diện YouTube gốc (oEmbed + Gemini Native).
 """
+import ipaddress
 import json
+import os
+from pathlib import Path
 import re
+import socket
 import urllib.parse
 import urllib.request
 
@@ -10,7 +15,7 @@ import httpx
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
-from . import config
+from . import config, media
 
 # Các CDN không cho phép gắn Referer giả của trang web khác (gắn vào dễ trả 403 Forbidden)
 _NO_FORCE_REFERER_HOSTS = ("googlevideo.com", "fbcdn.net", "cdninstagram.com", "snssdk.com", "douyinvod.com")
@@ -19,13 +24,50 @@ _IPHONE_UA = (
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
 )
 _YT_ID_RE = re.compile(
-    r"(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/|v/)|youtu\.be/)([A-Za-z0-9_-]{11})",
+    r"(?:youtube(?:-nocookie)?\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/|v/)|youtu\.be/)([A-Za-z0-9_-]{11})",
     re.IGNORECASE,
+)
+
+_DIRECT_VIDEO_EXTS = (".mp4", ".m4v", ".webm", ".mkv", ".mov", ".avi", ".ts", ".flv", ".mpeg", ".mpg", ".ogv", ".3gp")
+_DIRECT_AUDIO_EXTS = (".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac", ".opus")
+_DIRECT_PLAYLIST_EXTS = (".m3u8", ".mpd")
+_DIRECT_MEDIA_EXTS = _DIRECT_VIDEO_EXTS + _DIRECT_AUDIO_EXTS + _DIRECT_PLAYLIST_EXTS
+
+CLOUDFLARE_ANTIBOT_MESSAGE = (
+    "Trang nguồn đang bật tường lửa chống bot Cloudflare (HTTP 403) nên máy chủ không thể tự động lấy video từ liên kết này. "
+    "Hãy dùng nút «Tải tệp video từ máy» để chọn tệp video/âm thanh từ thiết bị của bạn, "
+    "hoặc dán đường dẫn media trực tiếp (.mp4/.m3u8) hay link từ các nền tảng hỗ trợ (YouTube, Bilibili, Facebook, TikTok, Douyin, Vimeo, TED…)."
 )
 
 
 class ResolveError(Exception):
-    pass
+    def __init__(self, message: str, code: str | None = None):
+        super().__init__(message)
+        self.code = code
+
+
+def is_cloudflare_antibot_error(msg: str | None) -> bool:
+    """Nhận diện chính xác lỗi HTTP 403 / thử thách chống bot từ Cloudflare."""
+    low = (msg or "").lower()
+    if not low:
+        return False
+    if "cf-mitigated" in low or "anti-bot challenge" in low:
+        return True
+    if "cloudflare" in low and any(
+        k in low
+        for k in (
+            "anti-bot",
+            "antibot",
+            "challenge",
+            "turnstile",
+            "just a moment",
+            "attention required",
+            "403",
+            "blocked",
+        )
+    ):
+        return True
+    return False
 
 
 def extract_first_url(raw: str) -> str:
@@ -39,6 +81,54 @@ def extract_youtube_id(url: str) -> str | None:
     return m.group(1) if m else None
 
 
+def is_direct_media_url(url: str) -> bool:
+    """Kiểm tra URL trỏ trực tiếp tới tệp media (.mp4, .m3u8, .mp3...) thay vì trang HTML."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except Exception:
+        return False
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return False
+    path_low = urllib.parse.unquote(parsed.path or "").lower()
+    return path_low.endswith(_DIRECT_MEDIA_EXTS)
+
+
+def _is_public_http_url(url: str) -> bool:
+    """Ngăn SSRF tới địa chỉ nội bộ / loopback khi thăm dò URL trực tiếp bằng ffprobe."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except Exception:
+        return False
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False
+    if os.getenv("ALLOW_PRIVATE_URLS") == "1":
+        return True
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        return False
+    try:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            return False
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            return False
+    return bool(infos)
+
+
 def normalize_url(url: str) -> str:
     """Chuẩn hoá các link di động, iframe/player nhúng về đường dẫn video gốc."""
     url = extract_first_url(url)
@@ -50,10 +140,17 @@ def normalize_url(url: str) -> str:
         return url
 
     host = (parsed.netloc or "").lower()
+    path = parsed.path or ""
     qs = urllib.parse.parse_qs(parsed.query)
 
-    # Bilibili embed player: https://player.bilibili.com/player.html?bvid=BV1DpCizLEVv&page=1
-    if "player.bilibili.com" in host or ("bilibili.com" in host and "player.html" in parsed.path):
+    # YouTube nocookie embed -> watch URL chuẩn
+    if "youtube-nocookie.com" in host:
+        yt_id = extract_youtube_id(url)
+        if yt_id:
+            return f"https://www.youtube.com/watch?v={yt_id}"
+
+    # Bilibili embed player & mobile URL -> desktop URL chuẩn
+    if "player.bilibili.com" in host or ("bilibili.com" in host and "player.html" in path):
         bvid = (qs.get("bvid") or [None])[0]
         aid = (qs.get("aid") or [None])[0]
         page = (qs.get("page") or qs.get("p") or [None])[0]
@@ -64,9 +161,11 @@ def normalize_url(url: str) -> str:
             return f"https://www.bilibili.com/video/{bvid}{suffix}"
         if aid and str(aid).isdigit():
             return f"https://www.bilibili.com/video/av{aid}{suffix}"
+    if host == "m.bilibili.com" and path.startswith("/video/"):
+        return parsed._replace(netloc="www.bilibili.com").geturl()
 
     # Facebook embed player: https://www.facebook.com/plugins/video.php?href=...
-    if "facebook.com" in host and "/plugins/video.php" in parsed.path:
+    if "facebook.com" in host and "/plugins/video.php" in path:
         href = (qs.get("href") or [None])[0]
         if href:
             return urllib.parse.unquote(href)
@@ -75,11 +174,99 @@ def normalize_url(url: str) -> str:
     if host in ("m.youtube.com", "music.youtube.com"):
         return parsed._replace(netloc="www.youtube.com").geturl()
 
-    # Mobile Facebook -> desktop URL chuẩn (yt-dlp đọc ổn định hơn m.facebook.com)
-    if host in ("m.facebook.com", "mbasic.facebook.com"):
+    # Mobile / Web Facebook -> desktop URL chuẩn (yt-dlp đọc ổn định hơn)
+    if host in ("m.facebook.com", "mbasic.facebook.com", "web.facebook.com"):
         return parsed._replace(netloc="www.facebook.com").geturl()
 
+    # Vimeo embed player -> vimeo.com/<id>[/<hash>]
+    if host == "player.vimeo.com":
+        m_vm = re.match(r"^/video/(\d+)", path)
+        if m_vm:
+            h_tok = (qs.get("h") or [None])[0]
+            return f"https://vimeo.com/{m_vm.group(1)}/{h_tok}" if h_tok else f"https://vimeo.com/{m_vm.group(1)}"
+
+    # Dailymotion embed / short link -> dailymotion.com/video/<id>
+    if host == "dai.ly":
+        m_dm = re.match(r"^/([A-Za-z0-9]+)", path)
+        if m_dm:
+            return f"https://www.dailymotion.com/video/{m_dm.group(1)}"
+    if "dailymotion.com" in host:
+        if "player.html" in path:
+            vid = (qs.get("video") or [None])[0]
+            if vid:
+                return f"https://www.dailymotion.com/video/{vid}"
+        m_dm = re.match(r"^/embed/video/([A-Za-z0-9]+)", path)
+        if m_dm:
+            return f"https://www.dailymotion.com/video/{m_dm.group(1)}"
+
+    # Twitch embed player / mobile -> twitch.tv
+    if host == "player.twitch.tv":
+        vid = (qs.get("video") or [None])[0]
+        ch = (qs.get("channel") or [None])[0]
+        if vid:
+            return f"https://www.twitch.tv/videos/{vid.lstrip('vV')}"
+        if ch:
+            return f"https://www.twitch.tv/{ch}"
+    if host == "m.twitch.tv":
+        return parsed._replace(netloc="www.twitch.tv").geturl()
+
+    # TikTok mobile embed: m.tiktok.com/v/<id>.html -> tiktok.com/video/<id>
+    if host == "m.tiktok.com":
+        m_tt = re.match(r"^/v/(\d+)(?:\.html)?$", path)
+        if m_tt:
+            return f"https://www.tiktok.com/video/{m_tt.group(1)}"
+
+    # Google Drive preview / edit -> view chuẩn
+    if host == "drive.google.com":
+        m_gd = re.match(r"^/file/d/([A-Za-z0-9_-]+)/(?:preview|edit)$", path)
+        if m_gd:
+            return f"https://drive.google.com/file/d/{m_gd.group(1)}/view"
+
     return url
+
+
+def _resolve_direct_media(url: str) -> dict | None:
+    """Đọc trực tiếp URL media (.mp4, .m3u8, .webm, .mp3, .m4a...) được phép truy cập công khai bằng ffprobe."""
+    if not is_direct_media_url(url) or not _is_public_http_url(url):
+        return None
+    try:
+        probed = media.probe_media_sync(url, timeout=12.0)
+    except RuntimeError as e:
+        err = str(e)
+        if is_cloudflare_antibot_error(err):
+            raise ResolveError(CLOUDFLARE_ANTIBOT_MESSAGE, code="cloudflare_antibot") from e
+        return None
+
+    if not probed.get("has_video") and not probed.get("has_audio"):
+        return None
+
+    parsed = urllib.parse.urlparse(url)
+    path_low = urllib.parse.unquote(parsed.path or "").lower()
+    stem = Path(urllib.parse.unquote(parsed.path or "")).stem
+    title = re.sub(r"[_\-]+", " ", stem).strip()[:120] or (parsed.hostname or "Media trực tiếp")
+    is_hls = path_low.endswith(".m3u8")
+    protocol = "m3u8_native" if is_hls else parsed.scheme.lower()
+    return {
+        "title": title,
+        "thumbnail": None,
+        "duration": probed.get("duration"),
+        "is_live": bool(probed.get("is_live")),
+        "extractor": "HLS Stream" if is_hls else "Direct Media",
+        "uploader": parsed.hostname,
+        "webpage_url": url,
+        "resolved_url": url,
+        "youtube_id": None,
+        "streams": [{
+            "url": url,
+            "headers": {},
+            "has_video": bool(probed.get("has_video")),
+            "has_audio": bool(probed.get("has_audio")),
+            "vcodec": probed.get("vcodec") or "",
+            "acodec": probed.get("acodec") or "",
+            "height": int(probed.get("height") or 0),
+            "protocol": protocol,
+        }],
+    }
 
 
 def _is_youtube(url: str) -> bool:
@@ -164,29 +351,39 @@ def _resolve_douyin_public(url: str) -> dict | None:
 
 
 def _youtube_oembed_info(vid: str) -> dict:
-    """Lấy tiêu đề & ảnh đại diện công khai qua YouTube oEmbed API chính thức (luôn hoạt động trên mọi IP)."""
+    """Lấy nhanh tiêu đề, ảnh đại diện và thời lượng thực của video YouTube (0.3s, luôn hoạt động trên mọi IP đám mây)."""
     watch_url = f"https://www.youtube.com/watch?v={vid}"
     title = f"YouTube Video ({vid})"
     uploader = "YouTube"
     thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+    duration: float | None = None
+    is_live = False
     try:
-        r = httpx.get(
-            "https://www.youtube.com/oembed",
-            params={"url": watch_url, "format": "json"},
-            timeout=10.0,
-        )
-        if r.status_code == 200:
-            d = r.json()
-            title = d.get("title") or title
-            uploader = d.get("author_name") or uploader
-            thumb = d.get("thumbnail_url") or thumb
+        with httpx.Client(timeout=5.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}) as hc:
+            r = hc.get("https://www.youtube.com/oembed", params={"url": watch_url, "format": "json"})
+            if r.status_code == 200:
+                d = r.json()
+                title = d.get("title") or title
+                uploader = d.get("author_name") or uploader
+                thumb = d.get("thumbnail_url") or thumb
+            try:
+                rw = hc.get(watch_url, timeout=4.5)
+                if rw.status_code == 200:
+                    html = rw.text
+                    m_len = re.search(r'"lengthSeconds"\s*:\s*"(\d+)"', html)
+                    if m_len and int(m_len.group(1)) > 0:
+                        duration = float(int(m_len.group(1)))
+                    if '"isLiveContent":true' in html and '"isLiveNow":true' in html:
+                        is_live = True
+            except Exception:
+                pass
     except Exception:
         pass
     return {
         "title": title,
         "thumbnail": thumb,
-        "duration": None,
-        "is_live": False,
+        "duration": duration,
+        "is_live": is_live,
         "extractor": "YouTube",
         "uploader": uploader,
         "webpage_url": watch_url,
@@ -245,6 +442,12 @@ def _extract_with_opts(url: str, opts: dict) -> tuple[dict, YoutubeDL]:
 def resolve(url: str, _depth: int = 0, prefer_muxed: bool = False) -> dict:
     url = normalize_url(url)
 
+    # Liên kết media trực tiếp (.mp4/.m3u8/.webm/.mp3...) công khai: thăm dò nhanh bằng ffprobe
+    if is_direct_media_url(url):
+        direct = _resolve_direct_media(url)
+        if direct:
+            return direct
+
     # Douyin: ưu tiên giải mã trang chia sẻ di động công khai (không cần đăng nhập / cookies)
     if _is_douyin(url):
         dy = _resolve_douyin_public(url)
@@ -252,21 +455,29 @@ def resolve(url: str, _depth: int = 0, prefer_muxed: bool = False) -> dict:
             return dy
 
     yt_id = extract_youtube_id(url)
+    cookies_path = config.get_cookies_path()
+
+    # Trên máy chủ đám mây (Render/Koyeb) không có cookies YouTube: bỏ qua 15-20s chờ yt-dlp bị chặn IP,
+    # vào thẳng YouTube Native HD + Gemini AI chỉ trong ~0.4 giây!
+    if yt_id and not cookies_path and config.get_gemini_key() and (os.getenv("RENDER") or os.getenv("KOYEB_APP_NAME") or os.getenv("SPACE_ID")):
+        fast_yt = _youtube_oembed_info(yt_id)
+        if not fast_yt.get("is_live"):
+            return fast_yt
+
     base_opts = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
         "skip_download": True,
         "format": _format_selector(prefer_muxed=prefer_muxed),
-        "socket_timeout": 22,
+        "socket_timeout": 12 if yt_id else 18,
         "js_runtimes": {"deno": {}, "node": {}},
     }
-    cookies_path = config.get_cookies_path()
     if cookies_path:
         base_opts["cookiefile"] = cookies_path
 
     attempts: list[dict] = [dict(base_opts)]
-    if yt_id and not cookies_path:
+    if yt_id and not cookies_path and not config.get_gemini_key():
         alt1 = dict(base_opts)
         alt1["extractor_args"] = {"youtube": {"player_client": ["tv_embedded", "mweb", "web"]}}
         attempts.append(alt1)
@@ -291,17 +502,31 @@ def resolve(url: str, _depth: int = 0, prefer_muxed: bool = False) -> dict:
 
         msg = str(last_err or "Không đọc được link video").replace("ERROR: ", "").strip()
         low = msg.lower()
-        if "sign in" in low or "not a bot" in low or "logged-in" in low or "cookies" in low:
+        code: str | None = None
+        if is_cloudflare_antibot_error(msg):
+            code = "cloudflare_antibot"
+            msg = CLOUDFLARE_ANTIBOT_MESSAGE
+        elif "sign in" in low or "not a bot" in low or "logged-in" in low or "cookies" in low:
+            code = "auth_required"
             msg = (
-                "Nền tảng yêu cầu xác thực đăng nhập hoặc chống bot trên IP máy chủ. "
-                "Hãy mở mục «Cấu hình & API» để dán cookies.txt của trình duyệt (1 lần lưu vĩnh viễn). "
+                "Nền tảng yêu cầu xác thực đăng nhập hoặc xác minh tài khoản trên IP máy chủ. "
+                "Bạn có thể tải tệp video từ thiết bị lên để dịch trực tiếp, hoặc cấu hình cookies.txt cho các nền tảng hỗ trợ. "
                 f"(Chi tiết: {msg.splitlines()[0][:200]})"
             )
         elif "geo-restricted" in low or "not available in your country" in low:
+            code = "geo_restricted"
             msg = f"Video bị giới hạn vùng địa lý đối với vị trí máy chủ. ({msg.splitlines()[0][:180]})"
         elif "private video" in low or "unavailable" in low:
+            code = "unavailable"
             msg = f"Video đang để chế độ riêng tư hoặc đã bị gỡ trên nền tảng gốc. ({msg.splitlines()[0][:180]})"
-        raise ResolveError(msg) from last_err
+        elif "http error 403" in low or "403: forbidden" in low or "forbidden" in low:
+            code = "http_403"
+            msg = (
+                "Trang nguồn từ chối truy cập từ máy chủ (HTTP 403 Forbidden). "
+                "Hãy dùng nút «Tải tệp video từ máy» để dịch tệp có sẵn trên thiết bị, hoặc thử liên kết media trực tiếp (.mp4/.m3u8) công khai. "
+                f"(Chi tiết: {msg.splitlines()[0][:180]})"
+            )
+        raise ResolveError(msg, code=code) from last_err
 
     webpage_url = info.get("webpage_url") or url
     yt_id = yt_id or extract_youtube_id(webpage_url)

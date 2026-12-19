@@ -366,6 +366,7 @@ def upsert_history(user: dict | None, client_ip: str | None, entry: dict) -> lis
         "job_id": str(entry.get("job_id") or item_id),
         "url": url,
         "title": str(entry.get("title") or "Video")[:180],
+        "title_tr": (str(entry.get("title_tr")).strip()[:220] or None) if entry.get("title_tr") else None,
         "thumbnail": entry.get("thumbnail") or None,
         "extractor": str(entry.get("extractor") or "Web")[:40],
         "language": entry.get("language") or None,

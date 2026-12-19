@@ -4,19 +4,21 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 import logging
 import os
+from pathlib import Path
 import re
 import shutil
 import time
 from urllib.parse import urlencode
+import uuid
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth_store, config, separation, translator, tts
+from . import auth_store, config, media, separation, translator, tts
 from .pipeline import Job, JobOptions
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -79,7 +81,7 @@ class CreateJob(BaseModel):
     dub_style: str = "natural"
     dub_speed: float = 1.0
     audio_mode: str = "separate"
-    chunk_seconds: int = 15
+    chunk_seconds: int = 10
     engine: str = "auto"
 
 
@@ -124,6 +126,7 @@ class HistoryUpsert(BaseModel):
     job_id: str = ""
     url: str = Field(min_length=4, max_length=2000)
     title: str = "Video"
+    title_tr: str | None = None
     thumbnail: str | None = None
     extractor: str = "Web"
     language: str | None = None
@@ -198,8 +201,11 @@ async def health():
         "gemini": pub["has_gemini_key"],
         "whisper": translator.whisper_available(),
         "demucs": separation.available(),
+        "vocal_separation": True,
+        "separation_engine": separation.engine_name(),
         "cookies": pub["has_cookies"],
         "max_jobs": config.MAX_ACTIVE_JOBS,
+        "max_upload_mb": config.MAX_UPLOAD_MB,
         "site_slug": config.SITE_SLUG,
         "admin_locked": True,
         "auth_providers": pub["auth_providers"],
@@ -564,6 +570,172 @@ async def create_job(
     return job.to_dict()
 
 
+_ALLOWED_UPLOAD_EXTS = {
+    ".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts", ".flv", ".wmv", ".mpeg", ".mpg", ".3gp",
+    ".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac", ".opus", ".wma",
+}
+_UPLOAD_MIME_EXTS = {
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/quicktime": ".mov",
+    "video/x-matroska": ".mkv",
+    "video/x-msvideo": ".avi",
+    "video/mp2t": ".ts",
+    "video/mpeg": ".mpeg",
+    "video/3gpp": ".3gp",
+    "audio/mpeg": ".mp3",
+    "audio/mp4": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/ogg": ".ogg",
+    "audio/flac": ".flac",
+    "audio/aac": ".aac",
+    "audio/opus": ".opus",
+    "audio/webm": ".webm",
+}
+
+
+def _resolve_upload_ext(filename: str | None, content_type: str | None) -> str | None:
+    ext = Path(filename or "").suffix.lower()
+    if ext in _ALLOWED_UPLOAD_EXTS:
+        return ext
+    ctype = (content_type or "").split(";", 1)[0].strip().lower()
+    return _UPLOAD_MIME_EXTS.get(ctype)
+
+
+def _clean_upload_title(filename: str | None) -> str:
+    raw = Path(filename or "").stem
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", raw)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ._-")
+    return cleaned[:140] if cleaned else "Video tải lên"
+
+
+@app.post("/api/jobs/upload")
+async def create_upload_job(
+    request: Request,
+    file: UploadFile = File(...),
+    target_lang: str = Form("vi"),
+    voice: str = Form("auto"),
+    female_voice: str = Form("hoaimy"),
+    male_voice: str = Form("namminh"),
+    ai_voice: str = Form("ai_review"),
+    dub_style: str = Form("natural"),
+    dub_speed: float = Form(1.0),
+    audio_mode: str = Form("separate"),
+    chunk_seconds: int = Form(10),
+    engine: str = Form("auto"),
+    authorization: str | None = Header(default=None),
+):
+    has_gemini = bool(config.get_gemini_key())
+    has_whisper = translator.whisper_available()
+    if engine == "gemini" and not has_gemini:
+        raise HTTPException(503, "Máy chủ chưa sẵn sàng Gemini AI. Vui lòng thử lại sau.")
+    if not has_gemini and not has_whisper:
+        raise HTTPException(503, "Máy chủ AI đang bảo trì. Vui lòng thử lại sau.")
+
+    ext = _resolve_upload_ext(file.filename, file.content_type)
+    if not ext:
+        raise HTTPException(
+            400,
+            "Định dạng tệp chưa được hỗ trợ. Hãy chọn tệp video/âm thanh như MP4, MKV, WebM, MOV, AVI, MP3, M4A, WAV, OGG hoặc FLAC.",
+        )
+
+    max_mb = max(1, config.MAX_UPLOAD_MB)
+    max_bytes = max_mb * 1024 * 1024
+    try:
+        cl = int(request.headers.get("content-length") or "0")
+    except ValueError:
+        cl = 0
+    if cl > max_bytes + 8 * 1024 * 1024:
+        raise HTTPException(413, f"Tệp quá lớn. Giới hạn tối đa hiện tại là {max_mb} MB.")
+
+    job_id = uuid.uuid4().hex[:10]
+    job_dir = config.DATA_DIR / job_id
+    raw_dir = job_dir / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    dest = raw_dir / f"source{ext}"
+
+    total_bytes = 0
+    try:
+        with dest.open("wb") as out_f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise HTTPException(413, f"Tệp vượt quá giới hạn {max_mb} MB.")
+                out_f.write(chunk)
+    except HTTPException:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise
+    except Exception as e:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(500, f"Không lưu được tệp tải lên: {e}") from e
+    finally:
+        await file.close()
+
+    if total_bytes == 0:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(400, "Tệp tải lên bị trống.")
+
+    try:
+        probed = await media.probe_media(dest, timeout=15.0)
+    except RuntimeError as e:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(400, f"Không đọc được tệp media tải lên ({e})") from e
+
+    if not probed.get("has_video") and not probed.get("has_audio"):
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(400, "Tệp tải lên không có luồng hình ảnh hoặc âm thanh hợp lệ.")
+
+    active = [j for j in JOBS.values() if j.active]
+    if len(active) >= config.MAX_ACTIVE_JOBS:
+        await min(active, key=lambda j: j.created).stop()
+
+    opts = JobOptions(
+        target_lang=target_lang,
+        voice=voice,
+        audio_mode=audio_mode,
+        chunk_seconds=chunk_seconds,
+        engine=engine,
+        female_voice=female_voice,
+        male_voice=male_voice,
+        ai_voice=ai_voice,
+        dub_style=dub_style,
+        dub_speed=dub_speed,
+    )
+    title = _clean_upload_title(file.filename)
+    safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", title).strip("_")[:48] or "media"
+    pseudo_url = f"upload://{job_id}/{safe_slug}{ext}"
+
+    job = Job(
+        pseudo_url,
+        opts,
+        job_id=job_id,
+        local_file=dest,
+        local_title=title,
+        local_probe=probed,
+        source_type="upload",
+    )
+    JOBS[job.id] = job
+    asyncio.create_task(job.run())
+
+    user = _current_user(authorization)
+    ip = _client_ip(request)
+    auth_store.upsert_history(user, ip, {
+        "id": job.id,
+        "job_id": job.id,
+        "url": pseudo_url,
+        "title": title,
+        "extractor": "Tệp tải lên",
+        "duration": probed.get("duration"),
+        "target_lang": opts.target_lang,
+    })
+    return job.to_dict()
+
+
 def _job(job_id: str) -> Job:
     job = JOBS.get(job_id)
     if not job and re.fullmatch(r"[a-f0-9]{10}", job_id):
@@ -577,7 +749,10 @@ def _job(job_id: str) -> Job:
 
 @app.get("/api/jobs/{job_id}")
 async def get_job(job_id: str, since: int = 0):
-    return _job(job_id).to_dict(since)
+    job = _job(job_id)
+    if (job.info or {}).get("title") and not job.info.get("title_tr") and not getattr(job, "_title_tr_started", False):
+        asyncio.create_task(job._translate_video_title())
+    return job.to_dict(since)
 
 
 @app.post("/api/jobs/{job_id}/voice")
@@ -592,6 +767,20 @@ async def update_job_voice(job_id: str, body: UpdateJobVoice):
         dub_speed=body.dub_speed,
         current_time=body.current_time,
     )
+
+
+@app.post("/api/jobs/{job_id}/pause")
+async def pause_job(job_id: str):
+    job = _job(job_id)
+    await job.pause()
+    return job.to_dict(since=len(job.cues))
+
+
+@app.post("/api/jobs/{job_id}/resume")
+async def resume_job(job_id: str):
+    job = _job(job_id)
+    resumed = await job.resume()
+    return {"ok": True, "resumed": resumed, "job": job.to_dict(since=len(job.cues))}
 
 
 @app.post("/api/jobs/{job_id}/stop")
@@ -631,7 +820,7 @@ async def subtitles(job_id: str, fmt: str, bilingual: bool = False):
 @app.api_route("/media/{job_id}/{name}", methods=["GET", "HEAD"])
 async def media_file(job_id: str, name: str):
     if not re.fullmatch(r"[a-f0-9]{10}", job_id) or not re.fullmatch(
-        r"(index\.m3u8|seg_\d{5}\.ts|bg_\d{5}\.mp3|voice_\d{5}(?:_[a-f0-9]{6,16})?\.mp3)", name
+        r"(index\.m3u8|seg_\d{5}\.ts|bg_\d{5}\.mp3|speech_\d{5}\.mp3|voice_\d{5}(?:_[a-f0-9]{6,16})?\.mp3)", name
     ):
         raise HTTPException(404)
     path = config.DATA_DIR / job_id / "out" / name
@@ -641,7 +830,7 @@ async def media_file(job_id: str, name: str):
         return FileResponse(path, media_type="application/vnd.apple.mpegurl",
                             headers={"Cache-Control": "no-store"})
     if name.endswith(".mp3"):
-        cc = "public, max-age=3600" if ("_" in name[6:] or name.startswith("bg_")) else "no-cache"
+        cc = "public, max-age=3600" if ("_" in name[6:] or name.startswith(("bg_", "speech_"))) else "no-cache"
         return FileResponse(path, media_type="audio/mpeg", headers={"Cache-Control": cc})
     return FileResponse(path, media_type="video/mp2t", headers={"Cache-Control": "public, max-age=3600"})
 

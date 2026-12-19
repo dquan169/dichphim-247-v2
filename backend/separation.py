@@ -71,7 +71,7 @@ def warmup() -> None:
 
 
 def _merge_spans(spans: list[tuple[float, float]], total_dur: float,
-                 pad: float = 0.35, min_gap: float = 1.2) -> list[tuple[int, int]]:
+                 pad: float = 0.14, min_gap: float = 0.45) -> list[tuple[int, int]]:
     if not spans:
         return []
     merged: list[list[float]] = []
@@ -87,12 +87,17 @@ def _merge_spans(spans: list[tuple[float, float]], total_dur: float,
     return [(int(a * SR), int(b * SR)) for a, b in merged]
 
 
-def _separate_chunk(model, chunk: np.ndarray) -> np.ndarray:
+def engine_name() -> str:
+    """Trả về tên bộ tách giọng đang hoạt động: 'demucs' nếu có PyTorch+Demucs, hoặc 'stft' (siêu tốc, luôn sẵn sàng)."""
+    return "demucs" if available() else "stft"
+
+
+def _separate_chunk_demucs(model, chunk: np.ndarray) -> np.ndarray:
     import torch
     from demucs.apply import apply_model
 
     if len(chunk) < int(0.25 * SR):
-        return chunk * 0.2
+        return _separate_chunk_stft(chunk)
     wav = torch.from_numpy(np.ascontiguousarray(chunk.T))
     ref = wav.mean(0)
     mean, std = ref.mean(), ref.std() + 1e-8
@@ -107,34 +112,137 @@ def _separate_chunk(model, chunk: np.ndarray) -> np.ndarray:
     return out[:len(chunk)] if len(out) >= len(chunk) else np.pad(out, ((0, len(chunk) - len(out)), (0, 0)))
 
 
-def background(audio: np.ndarray, spans: list[tuple[float, float]] | None = None) -> np.ndarray:
+_STFT_NFFT = 2048
+_STFT_HOP = 512
+_STFT_WIN = np.hanning(_STFT_NFFT).astype(np.float32)
+_STFT_FREQS = np.fft.rfftfreq(_STFT_NFFT, d=1.0 / SR).astype(np.float32)
+
+
+def _build_vocal_band_mask() -> np.ndarray:
+    """Mặt nạ dải tần giọng nói (110Hz–4800Hz với biên cosine mượt): giữ nguyên 100% sub-bass (<110Hz) và treble/không gian (>4800Hz)."""
+    f = _STFT_FREQS
+    mask = np.zeros_like(f, dtype=np.float32)
+    lo_ramp = (f >= 110.0) & (f < 220.0)
+    core = (f >= 220.0) & (f <= 3600.0)
+    hi_ramp = (f > 3600.0) & (f <= 4800.0)
+    mask[lo_ramp] = 0.5 * (1.0 - np.cos(np.pi * (f[lo_ramp] - 110.0) / 110.0))
+    mask[core] = 1.0
+    mask[hi_ramp] = 0.5 * (1.0 + np.cos(np.pi * (f[hi_ramp] - 3600.0) / 1200.0))
+    return mask
+
+
+_VOCAL_BAND_MASK = _build_vocal_band_mask()
+
+
+def _stft_1d(x: np.ndarray) -> tuple[np.ndarray, int]:
+    orig_len = len(x)
+    pad = _STFT_NFFT // 2
+    xp = np.pad(x, (pad, pad + _STFT_HOP), mode="reflect" if orig_len > pad else "constant")
+    n_frames = 1 + (len(xp) - _STFT_NFFT) // _STFT_HOP
+    strides = (xp.strides[0] * _STFT_HOP, xp.strides[0])
+    frames = np.lib.stride_tricks.as_strided(xp, shape=(n_frames, _STFT_NFFT), strides=strides)
+    return np.fft.rfft(frames * _STFT_WIN[None, :], axis=1), orig_len
+
+
+def _istft_1d(spec: np.ndarray, orig_len: int) -> np.ndarray:
+    n_frames = spec.shape[0]
+    frames = np.fft.irfft(spec, n=_STFT_NFFT, axis=1).astype(np.float32) * _STFT_WIN[None, :]
+    out_len = (n_frames - 1) * _STFT_HOP + _STFT_NFFT
+    y = np.zeros(out_len, dtype=np.float32)
+    w_sum = np.zeros(out_len, dtype=np.float32)
+    win_sq = _STFT_WIN * _STFT_WIN
+    for i in range(n_frames):
+        off = i * _STFT_HOP
+        y[off:off + _STFT_NFFT] += frames[i]
+        w_sum[off:off + _STFT_NFFT] += win_sq
+    nz = w_sum > 1e-6
+    y[nz] /= w_sum[nz]
+    pad = _STFT_NFFT // 2
+    return y[pad:pad + orig_len].astype(np.float32)
+
+
+def _separate_chunk_stft(chunk: np.ndarray) -> np.ndarray:
+    """Tách giọng nói trung tâm (Mid-Side + dải tần thoại STFT) siêu tốc trên CPU:
+    chỉ lược bỏ giọng nói thoại, giữ nguyên nhạc nền stereo, sub-bass và hiệu ứng âm thanh phim.
     """
-    audio: (n, 2) float32 @44.1kHz → nhạc nền + hiệu ứng không lời, cùng shape.
-    Nếu truyền `spans` (các khoảng có lời thoại), chỉ chạy Demucs trên vùng có thoại và
-    crossfade mượt với âm thanh gốc ở vùng không thoại để bảo toàn 100% nhạc gốc & tăng tốc CPU.
+    n = len(chunk)
+    if n < 64:
+        return chunk.copy()
+
+    mid = (0.5 * (chunk[:, 0] + chunk[:, 1])).astype(np.float32)
+    side = (0.5 * (chunk[:, 0] - chunk[:, 1])).astype(np.float32)
+
+    m_spec, orig_len = _stft_1d(mid)
+    s_spec, _ = _stft_1d(side)
+
+    m_pow = (m_spec.real * m_spec.real + m_spec.imag * m_spec.imag)
+    s_pow = (s_spec.real * s_spec.real + s_spec.imag * s_spec.imag)
+    mid_e = float(np.mean(m_pow)) + 1e-12
+    side_e = float(np.mean(s_pow))
+
+    if side_e > mid_e * 0.015:
+        # Âm thanh Stereo: tách giọng nói nằm ở trung tâm (Mid) trong dải tần thoại, giữ trọn nhạc nền Stereo (Side) & bass/treble
+        center_dom = m_pow / (m_pow + 1.8 * s_pow + 1e-10)
+        speech_prob = _VOCAL_BAND_MASK[None, :] * np.clip((center_dom - 0.34) / 0.50, 0.0, 1.0)
+        bg_mid_gain = (1.0 - 0.88 * speech_prob).astype(np.float32)
+        m_bg = _istft_1d(m_spec * bg_mid_gain, orig_len)
+        return np.stack([m_bg + side, m_bg - side], axis=1).astype(np.float32)
+
+    # Âm thanh Mono thuần: giảm chọn lọc dải tần thoại (220–3600Hz), giữ bass và không gian nền
+    bg_mid_gain = (1.0 - 0.80 * _VOCAL_BAND_MASK[None, :]).astype(np.float32)
+    m_bg = _istft_1d(m_spec * bg_mid_gain, orig_len)
+    return np.stack([m_bg, m_bg], axis=1).astype(np.float32)
+
+
+def separate_dialogue(
+    audio: np.ndarray,
+    spans: list[tuple[float, float]] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Tách riêng 2 kênh cộng tính chính xác: (background, orig_speech) sao cho background + orig_speech == audio.
+    - Ngoài vùng có lời thoại (gồm cả đoạn nhạc hát nền, nhạc dạo, hiệu ứng): background giữ 100% âm gốc, orig_speech = 0.
+    - Trong vùng có lời thoại (`spans`): chỉ tách riêng giọng nói gốc sang `orig_speech`, giữ trọn nhạc nền & hiệu ứng trong `background`.
     """
     n = len(audio)
     if n == 0:
-        return audio
+        return audio.copy(), np.zeros_like(audio)
     if spans is not None and len(spans) == 0:
-        return audio.copy()
+        return audio.copy(), np.zeros_like(audio)
 
     total_dur = n / SR
-    windows = _merge_spans(spans, total_dur) if spans is not None else None
-    covered = sum(b - a for a, b in windows) / max(1, n) if windows else 1.0
+    windows = _merge_spans(spans, total_dur) if spans is not None else [(0, n)]
+    if not windows:
+        return audio.copy(), np.zeros_like(audio)
 
-    with _lock:  # CPU có hạn: chạy tuần tự, mỗi lần tận dụng toàn bộ nhân
-        model = _get_model()
-        if not windows or covered >= 0.82:
-            return _separate_chunk(model, audio)
+    use_demucs = available()
+    out_bg = audio.copy()
+    fade = int(0.045 * SR)  # 45ms raised-cosine crossfade mượt, giữ sạch nhạc nền sát rìa thoại
 
-        out = audio.copy()
-        fade = int(0.06 * SR)  # 60ms raised-cosine crossfade
+    if use_demucs:
+        covered = sum(b - a for a, b in windows) / max(1, n)
+        with _lock:
+            model = _get_model()
+            if spans is None or covered >= 0.88:
+                out_bg = _separate_chunk_demucs(model, audio)
+            else:
+                for a, b in windows:
+                    b = min(n, b)
+                    if b <= a:
+                        continue
+                    bg_slice = _separate_chunk_demucs(model, audio[a:b])
+                    m = len(bg_slice)
+                    w = np.ones(m, dtype=np.float32)
+                    f_in = min(fade, m // 2)
+                    if a > 0 and f_in > 0:
+                        w[:f_in] = 0.5 * (1.0 - np.cos(np.linspace(0, np.pi, f_in, dtype=np.float32)))
+                    if b < n and f_in > 0:
+                        w[-f_in:] = 0.5 * (1.0 + np.cos(np.linspace(0, np.pi, f_in, dtype=np.float32)))
+                    out_bg[a:b] = audio[a:b] * (1.0 - w[:, None]) + bg_slice * w[:, None]
+    else:
         for a, b in windows:
             b = min(n, b)
             if b <= a:
                 continue
-            bg_slice = _separate_chunk(model, audio[a:b])
+            bg_slice = _separate_chunk_stft(audio[a:b])
             m = len(bg_slice)
             w = np.ones(m, dtype=np.float32)
             f_in = min(fade, m // 2)
@@ -142,5 +250,13 @@ def background(audio: np.ndarray, spans: list[tuple[float, float]] | None = None
                 w[:f_in] = 0.5 * (1.0 - np.cos(np.linspace(0, np.pi, f_in, dtype=np.float32)))
             if b < n and f_in > 0:
                 w[-f_in:] = 0.5 * (1.0 + np.cos(np.linspace(0, np.pi, f_in, dtype=np.float32)))
-            out[a:b] = audio[a:b] * (1.0 - w[:, None]) + bg_slice * w[:, None]
-        return out
+            out_bg[a:b] = audio[a:b] * (1.0 - w[:, None]) + bg_slice * w[:, None]
+
+    orig_speech = (audio - out_bg).astype(np.float32)
+    return out_bg.astype(np.float32), orig_speech
+
+
+def background(audio: np.ndarray, spans: list[tuple[float, float]] | None = None) -> np.ndarray:
+    """Trả về kênh nhạc nền + hiệu ứng đã tách giọng nói thoại (tương thích ngược)."""
+    bg, _ = separate_dialogue(audio, spans)
+    return bg
