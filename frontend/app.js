@@ -133,7 +133,7 @@
   const el = {
     brand: $("#brand-link"), brandSeasonMark: $("#brand-season-mark"),
     seasonBadge: $("#season-badge"), heroTitle: $("#hero-title"), heroLead: $("#hero-lead"), footGreeting: $("#foot-greeting"),
-    santaSleigh: $("#santa-sleigh"), reindeerParade: $("#reindeer-parade"),
+    santaSleigh: $("#santa-sleigh"), reindeerParade: $("#reindeer-parade"), santaClimber: $("#santa-climber"),
     funStrip: $("#fun-strip"), funIcon: $("#fun-icon"), funCountdown: $("#fun-countdown"),
     funActionBtn: $("#fun-action-btn"), funActionLabel: $("#fun-action-label"), funToast: $("#fun-toast"),
     pasteUrlBtn: $("#paste-url-btn"), pasteUrlLabel: $("#paste-url-label"),
@@ -347,7 +347,6 @@
   let lastFunIdx = -1;
   let santaAutoTimer = null;
   let santaFlyKickTimer = null;
-  let reindeerKickTimer = null;
   let santaDropTimers = [];
   let santaFlightTurn = 0;
 
@@ -355,25 +354,28 @@
     while (santaDropTimers.length) clearTimeout(santaDropTimers.pop());
   }
 
+  function clearNoelCameos() {
+    clearSantaDropTimers();
+    if (el.santaSleigh) el.santaSleigh.classList.remove("is-flying");
+    if (el.reindeerParade) el.reindeerParade.classList.remove("is-flying");
+    if (el.santaClimber) el.santaClimber.classList.remove("is-climbing-up", "is-climbing-down");
+  }
+
   function triggerSantaFlight() {
     if (!el.santaSleigh || settings.theme !== "noel2027" || !settings.fx || settings.eco || !el.watch.hidden) return;
-    el.santaSleigh.classList.remove("is-flying");
+    clearNoelCameos();
     void el.santaSleigh.offsetWidth;
     el.santaSleigh.classList.add("is-flying");
-    // Thả 5 hộp quà nhiều kiểu dáng rơi dần theo đường bay của xe Ông Già Noel
-    clearSantaDropTimers();
+    // Chỉ thả nhẹ 2 hộp quà nhiều kiểu dọc đường bay cho tinh tế, không gây rối mắt
     const dropSpecs = [
-      { delay: 1900, fracX: 0.16 },
-      { delay: 3900, fracX: 0.34 },
-      { delay: 6100, fracX: 0.54 },
-      { delay: 8200, fracX: 0.72 },
-      { delay: 10200, fracX: 0.86 },
+      { delay: 3600, fracX: 0.34 },
+      { delay: 7400, fracX: 0.68 },
     ];
     for (const d of dropSpecs) {
       santaDropTimers.push(setTimeout(() => {
         if (!document.hidden && settings.theme === "noel2027" && settings.fx && !settings.eco && el.watch.hidden && typeof spawnFallingGift === "function") {
           const w = fxW || window.innerWidth || 1000;
-          spawnFallingGift(w * d.fracX + (Math.random() - 0.5) * 34, 118);
+          spawnFallingGift(w * d.fracX + (Math.random() - 0.5) * 30, 118);
         }
       }, d.delay));
     }
@@ -381,9 +383,25 @@
 
   function triggerReindeerParade() {
     if (!el.reindeerParade || settings.theme !== "noel2027" || !settings.fx || settings.eco || !el.watch.hidden) return;
-    el.reindeerParade.classList.remove("is-flying");
+    clearNoelCameos();
     void el.reindeerParade.offsetWidth;
     el.reindeerParade.classList.add("is-flying");
+  }
+
+  function triggerSantaClimb(direction = "up") {
+    if (!el.santaClimber || settings.theme !== "noel2027" || !settings.fx || settings.eco || !el.watch.hidden) return;
+    clearNoelCameos();
+    void el.santaClimber.offsetWidth;
+    el.santaClimber.classList.add(direction === "down" ? "is-climbing-down" : "is-climbing-up");
+  }
+
+  function triggerNextNoelCameo() {
+    const step = santaFlightTurn % 4;
+    santaFlightTurn++;
+    if (step === 0) triggerSantaFlight();
+    else if (step === 1) triggerSantaClimb("up");
+    else if (step === 2) triggerReindeerParade();
+    else triggerSantaClimb("down");
   }
 
   function pad2(n) { return String(Math.max(0, Math.floor(n))).padStart(2, "0"); }
@@ -474,22 +492,22 @@
     updateFunCountdown();
 
     clearTimeout(santaFlyKickTimer);
-    clearTimeout(reindeerKickTimer);
     clearInterval(santaAutoTimer);
-    clearSantaDropTimers();
-    if (el.santaSleigh) el.santaSleigh.classList.remove("is-flying");
-    if (el.reindeerParade) el.reindeerParade.classList.remove("is-flying");
+    clearNoelCameos();
     if (settings.theme === "noel2027" && fxActive) {
       santaFlightTurn = 0;
-      santaFlyKickTimer = setTimeout(() => triggerSantaFlight(), 900);
-      reindeerKickTimer = setTimeout(() => triggerReindeerParade(), 11500);
+      // Xuất hiện hiếm và tinh tế: lần đầu sau 15 giây, sau đó mỗi ~60 giây mới luân phiên 1 lượt
+      // (Xe Ông Già Noel & 3 tuần lộc -> Ông Già Noel đeo balo quà trèo lên -> Đôi tuần lộc -> Ông Già Noel leo xuống)
+      santaFlyKickTimer = setTimeout(() => {
+        if (!document.hidden && settings.theme === "noel2027" && settings.fx && !settings.eco && el.watch.hidden) {
+          triggerNextNoelCameo();
+        }
+      }, 15000);
       santaAutoTimer = setInterval(() => {
         if (!document.hidden && settings.theme === "noel2027" && settings.fx && !settings.eco && el.watch.hidden) {
-          santaFlightTurn++;
-          if (santaFlightTurn % 2 === 1) triggerSantaFlight();
-          else triggerReindeerParade();
+          triggerNextNoelCameo();
         }
-      }, 17500);
+      }, 60000);
     }
     if (typeof syncFxLoopState === "function") syncFxLoopState();
   }
@@ -584,12 +602,11 @@
         lastFunIdx = idx;
         el.funToast.innerHTML = `<span>${escapeHtml(NOEL_GIFTS[idx])}</span>`;
         el.funToast.hidden = false;
-        triggerSantaFlight();
+        triggerNextNoelCameo();
         spawnBurstAt(bx, by);
         spawnNoelComet();
         if (typeof spawnFallingGift === "function") {
           spawnFallingGift();
-          setTimeout(() => spawnFallingGift(), 600);
         }
         return;
       }
@@ -668,22 +685,22 @@
     }
 
     if (settings.theme === "noel2027") {
-      // Bông tuyết nhỏ mịn & tinh thể tuyết 6 cánh rơi nhẹ khắp toàn trang web
-      const crystal = Math.random() < 0.38;
+      // Bông tuyết nhỏ mịn & tinh thể tuyết 6 cánh rơi dịu nhẹ khắp toàn trang web
+      const crystal = Math.random() < 0.34;
       return {
         kind: crystal ? "crystal" : "snowdot",
         color: crystal
-          ? `rgba(235, 250, 255, ${(0.48 + Math.random() * 0.42).toFixed(2)})`
+          ? `rgba(235, 250, 255, ${(0.36 + Math.random() * 0.36).toFixed(2)})`
           : (Math.random() < 0.82
-            ? `rgba(255, 255, 255, ${(0.40 + Math.random() * 0.48).toFixed(2)})`
-            : `rgba(186, 238, 255, ${(0.36 + Math.random() * 0.40).toFixed(2)})`),
+            ? `rgba(255, 255, 255, ${(0.32 + Math.random() * 0.40).toFixed(2)})`
+            : `rgba(186, 238, 255, ${(0.28 + Math.random() * 0.34).toFixed(2)})`),
         x: Math.random() * (fxW || 1200),
         y: randomY ? Math.random() * (fxH || 800) : -14,
-        r: crystal ? (2.6 + Math.random() * 3.0) : (1.1 + Math.random() * 2.0),
-        vy: 0.36 + Math.random() * 0.72,
-        vx: -0.26 + Math.random() * 0.52,
+        r: crystal ? (2.4 + Math.random() * 2.6) : (1.0 + Math.random() * 1.8),
+        vy: 0.32 + Math.random() * 0.62,
+        vx: -0.22 + Math.random() * 0.44,
         phase: Math.random() * Math.PI * 2,
-        spin: (Math.random() - 0.5) * 0.026,
+        spin: (Math.random() - 0.5) * 0.022,
         angle: Math.random() * Math.PI * 2,
       };
     }
@@ -782,7 +799,7 @@
   ];
 
   function spawnFallingGift(customX, customY) {
-    if (fxGifts.length >= (IS_MOBILE_DEVICE ? 4 : 6)) return;
+    if (fxGifts.length >= 2) return;
     const style = GIFT_STYLES[Math.floor(Math.random() * GIFT_STYLES.length)];
     const base = IS_MOBILE_DEVICE ? (15 + Math.random() * 5) : (18 + Math.random() * 7);
     const w = style.shape === "wide" ? base * 1.32 : style.shape === "tall" ? base * 0.86 : base;
@@ -889,16 +906,15 @@
   function resetFestiveParticles() {
     const isNoel = settings.theme === "noel2027";
     const count = isNoel
-      ? (IS_MOBILE_DEVICE ? 38 : (window.innerWidth < 1100 ? 56 : 76))
+      ? (IS_MOBILE_DEVICE ? 20 : (window.innerWidth < 1100 ? 32 : 44))
       : (IS_MOBILE_DEVICE ? 14 : (window.innerWidth < 1100 ? 24 : 36));
     fxParticles = Array.from({ length: count }, () => spawnParticle(true));
     fxSparks = [];
     fxComets = [];
     fxGifts = [];
-    if (isNoel && el.watch.hidden) {
-      // Thả sẵn 1 hộp quà ngay khi vào trang để thấy không khí Noel tức thì
-      spawnFallingGift(undefined, -16);
-    }
+    const nowTs = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+    lastGiftAt = nowTs;
+    lastCometAt = nowTs;
   }
 
   function drawSnowCrystal(ctx, r) {
@@ -1076,9 +1092,9 @@
       fxCtx.fill();
     }
 
-    // Hộp quà Giáng Sinh nhiều dạng rơi thi thoảng & sao băng trên bầu trời đêm Noel (chỉ trên trang chủ)
+    // Hộp quà Giáng Sinh nhiều dạng rơi thi thoảng hiếm khi & sao băng nhẹ trên bầu trời đêm Noel (chỉ trên trang chủ)
     if (settings.theme === "noel2027" && el.watch.hidden) {
-      if (now - lastGiftAt > (IS_MOBILE_DEVICE ? 4600 : 3400)) {
+      if (now - lastGiftAt > (IS_MOBILE_DEVICE ? 46000 : 36000)) {
         lastGiftAt = now;
         spawnFallingGift();
       }
@@ -1098,7 +1114,7 @@
         fxCtx.restore();
       }
 
-      if (now - lastCometAt > (IS_MOBILE_DEVICE ? 8000 : 5800)) {
+      if (now - lastCometAt > (IS_MOBILE_DEVICE ? 18000 : 14000)) {
         lastCometAt = now;
         spawnNoelComet();
       }

@@ -233,6 +233,59 @@ html[data-theme="tet2027"] .scene-tet { display: block; }
   animation: reindeerFly 9.5s linear forwards;
 }
 
+/* Ông Già Noel đeo balo quà trèo từ cuối web lên đầu web & leo từ đầu web xuống cuối web */
+.santa-climber {
+  position: fixed; top: 0; bottom: 0; right: 2px; width: 72px; z-index: 19;
+  pointer-events: none; opacity: 0; overflow: visible;
+}
+.santa-climber .climber-rope {
+  position: absolute; top: 0; bottom: 0; left: 13.5px; width: 2px; border-radius: 99px;
+  background: repeating-linear-gradient(180deg, rgba(255, 214, 102, .72) 0 6px, rgba(225, 29, 72, .52) 6px 12px);
+  opacity: 0;
+}
+.santa-climber .climber-actor {
+  position: absolute; top: 0; left: 0;
+  filter: drop-shadow(0 6px 14px rgba(0, 0, 0, .55));
+  will-change: transform;
+}
+.santa-climber .climber-actor svg { display: block; }
+.santa-climber.is-climbing-up {
+  right: 2px; left: auto; transform: scaleX(-1);
+  animation: climberFade 14s linear forwards;
+}
+.santa-climber.is-climbing-up .climber-rope,
+.santa-climber.is-climbing-down .climber-rope {
+  opacity: .55;
+}
+.santa-climber.is-climbing-up .climber-actor {
+  animation: santaClimbUp 14s linear forwards;
+}
+.santa-climber.is-climbing-down {
+  left: 2px; right: auto; transform: none;
+  animation: climberFade 14s linear forwards;
+}
+.santa-climber.is-climbing-down .climber-actor {
+  animation: santaClimbDown 14s linear forwards;
+}
+.santa-climber .cl-body,
+.santa-climber .cl-arm-a,
+.santa-climber .cl-arm-b,
+.santa-climber .cl-leg-a,
+.santa-climber .cl-leg-b,
+.santa-climber .cl-pack { transform-box: fill-box; transform-origin: center; }
+.santa-climber.is-climbing-up .cl-body,
+.santa-climber.is-climbing-down .cl-body { animation: clBodyStep .78s ease-in-out infinite; }
+.santa-climber.is-climbing-up .cl-arm-a,
+.santa-climber.is-climbing-down .cl-arm-a { transform-origin: 85% 60%; animation: clArmA .78s ease-in-out infinite; }
+.santa-climber.is-climbing-up .cl-arm-b,
+.santa-climber.is-climbing-down .cl-arm-b { transform-origin: 85% 60%; animation: clArmB .78s ease-in-out infinite; }
+.santa-climber.is-climbing-up .cl-leg-a,
+.santa-climber.is-climbing-down .cl-leg-a { transform-origin: 65% 15%; animation: clLegA .78s ease-in-out infinite; }
+.santa-climber.is-climbing-up .cl-leg-b,
+.santa-climber.is-climbing-down .cl-leg-b { transform-origin: 65% 15%; animation: clLegB .78s ease-in-out infinite; }
+.santa-climber.is-climbing-up .cl-pack,
+.santa-climber.is-climbing-down .cl-pack { transform-origin: left center; animation: clPackBounce .78s ease-in-out infinite; }
+
 /* Cặp Câu Đối Đỏ Tết Việt Nam hai bên màn hình lớn (chỉ hiển thị ở chủ đề Tết 2027) */
 .tet-couplet {
   position: fixed; top: 184px; z-index: 3; pointer-events: none;
@@ -283,10 +336,12 @@ body.fx-off .festive-canvas,
 body.fx-off .aurora-wash,
 body.fx-off .santa-sleigh,
 body.fx-off .reindeer-parade,
+body.fx-off .santa-climber,
 body.eco-mode .festive-canvas,
 body.eco-mode .aurora-wash,
 body.eco-mode .santa-sleigh,
-body.eco-mode .reindeer-parade { display: none !important; }
+body.eco-mode .reindeer-parade,
+body.eco-mode .santa-climber { display: none !important; }
 body.fx-off .bulb,
 body.fx-off .hanging-ornament,
 body.fx-off .tet-couplet,
@@ -311,12 +366,15 @@ body.is-watching .tet-couplet,
 body.is-watching .corner-scene,
 body.is-watching .santa-sleigh,
 body.is-watching .reindeer-parade,
+body.is-watching .santa-climber,
 body.watching-playing .santa-sleigh,
 body.watching-playing .reindeer-parade,
+body.watching-playing .santa-climber,
 body.watching-playing .corner-scene,
 body.watching-playing .tet-couplet,
 body.fs-lock .santa-sleigh,
 body.fs-lock .reindeer-parade,
+body.fs-lock .santa-climber,
 body.fs-lock .corner-scene,
 body.fs-lock .tet-couplet { display: none !important; }
 html[data-theme="noel2027"] body.is-watching .festive-canvas { opacity: .45; }
@@ -1429,6 +1487,25 @@ html[data-theme="noel2027"] .drawer-theme-row .theme-chip[data-theme-val="noel20
 }
 @keyframes rdBob { 0%, 100% { transform: translateY(0) rotate(-1.5deg); } 50% { transform: translateY(-3.5px) rotate(2.2deg); } }
 @keyframes rdGallop { 0%, 100% { transform: rotate(-10deg) scaleY(1); } 50% { transform: rotate(12deg) scaleY(.92); } }
+@keyframes climberFade {
+  0% { opacity: 0; }
+  7%, 93% { opacity: .96; }
+  100% { opacity: 0; }
+}
+@keyframes santaClimbUp {
+  0%   { transform: translate3d(0, calc(100vh + 16px), 0); }
+  100% { transform: translate3d(0, -104px, 0); }
+}
+@keyframes santaClimbDown {
+  0%   { transform: translate3d(0, -104px, 0); }
+  100% { transform: translate3d(0, calc(100vh + 16px), 0); }
+}
+@keyframes clBodyStep { 0%, 100% { transform: translateY(0) rotate(-1.5deg); } 50% { transform: translateY(-2.5px) rotate(1.8deg); } }
+@keyframes clArmA { 0%, 100% { transform: rotate(-14deg) translateY(0); } 50% { transform: rotate(14deg) translateY(-4px); } }
+@keyframes clArmB { 0%, 100% { transform: rotate(14deg) translateY(-3px); } 50% { transform: rotate(-14deg) translateY(2px); } }
+@keyframes clLegA { 0%, 100% { transform: rotate(12deg); } 50% { transform: rotate(-16deg); } }
+@keyframes clLegB { 0%, 100% { transform: rotate(-14deg); } 50% { transform: rotate(12deg); } }
+@keyframes clPackBounce { 0%, 100% { transform: rotate(-2deg); } 50% { transform: rotate(3deg) translateY(-1.5px); } }
 @keyframes hatBob { 0%, 100% { transform: rotate(15deg); } 50% { transform: rotate(20deg) translateY(-1px); } }
 @keyframes snowmanBob { 0%, 100% { transform: rotate(-2.2deg) translateY(0); } 50% { transform: rotate(2.2deg) translateY(-3px); } }
 @keyframes snowmanWave { 0%, 100% { transform: rotate(0deg); } 45% { transform: rotate(-16deg); } 75% { transform: rotate(8deg); } }
@@ -1462,6 +1539,11 @@ html[data-theme="noel2027"] .drawer-theme-row .theme-chip[data-theme-val="noel20
   .santa-hat-badge { top: -10px; right: -9px; width: 25px; height: 22px; }
   .santa-sleigh svg { width: 248px; height: 54px; }
   .reindeer-parade svg { width: 122px; height: 46px; }
+  .santa-climber { width: 54px; }
+  .santa-climber.is-climbing-up { right: 2px; }
+  .santa-climber.is-climbing-down { left: 2px; }
+  .santa-climber .climber-rope { left: 10px; width: 2.5px; }
+  .santa-climber .climber-actor svg { width: 52px; height: 68px; }
   .season-mark { display: none; }
   .topbar-right { gap: 6px; }
   .topbar .btn {
@@ -1521,7 +1603,7 @@ html[data-theme="noel2027"] .drawer-theme-row .theme-chip[data-theme-val="noel20
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
-  .festive-canvas, .aurora-wash, .santa-sleigh, .reindeer-parade { display: none !important; }
+  .festive-canvas, .aurora-wash, .santa-sleigh, .reindeer-parade, .santa-climber { display: none !important; }
 }
 
 /* ---------- PWA: nút Cài App, hướng dẫn cài iPhone/Android, thông báo bản mới, chế độ App toàn màn hình ---------- */

@@ -9,9 +9,9 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;0,800;1,600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <link rel="icon" type="image/png" href="./favicon.png?v=2027aa">
+  <link rel="icon" type="image/png" href="./favicon.png?v=2027ab">
   <!-- PWA: cài web thành App trên iPhone (Safari) & Android (Chrome) -->
-  <link rel="manifest" href="./manifest.webmanifest?v=2027aa">
+  <link rel="manifest" href="./manifest.webmanifest?v=2027ab">
   <meta name="theme-color" content="#070e17">
   <meta name="application-name" content="Dịch Phim">
   <meta name="mobile-web-app-capable" content="yes">
@@ -19,10 +19,10 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="Dịch Phim">
   <meta name="format-detection" content="telephone=no">
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=2027aa">
-  <link rel="stylesheet" href="./styles.css?v=2027aa">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=2027ab">
+  <link rel="stylesheet" href="./styles.css?v=2027ab">
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" defer></script>
-  <script src="./app.js?v=2027aa" defer></script>
+  <script src="./app.js?v=2027ab" defer></script>
 </head>
 <body>
   <!-- Lớp hiệu ứng ánh sáng nền & Canvas hoạt hoạ tương tác theo 3 chủ đề (tắt hoàn toàn khi phát phim / toàn màn hình) -->
@@ -267,6 +267,83 @@
     </svg>
   </div>
 
+  <!-- Ông Già Noel đeo balo quà trèo dây từ cuối web lên đầu web & leo từ đầu web xuống cuối web -->
+  <div class="santa-climber decor-noel" id="santa-climber" aria-hidden="true">
+    <div class="climber-rope" aria-hidden="true"></div>
+    <div class="climber-actor">
+      <svg viewBox="0 0 86 112" width="68" height="88">
+        <!-- Dây leo chạy ngay trước tay Ông Già Noel -->
+        <line x1="18" y1="0" x2="18" y2="112" stroke="#ffd25a" stroke-width="3.2" stroke-linecap="round"/>
+        <line x1="18" y1="0" x2="18" y2="112" stroke="#e11d48" stroke-width="3.2" stroke-dasharray="5 6" stroke-linecap="round"/>
+
+        <g class="cl-body">
+          <!-- Chân sau & ủng đen đang đạp leo -->
+          <g class="cl-leg-b">
+            <path d="M40,76 L26,90 L22,98" fill="none" stroke="#b91c1c" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+            <rect x="14" y="94" width="14" height="7.5" rx="3.5" fill="#1e293b"/>
+          </g>
+
+          <!-- Balo quà to phồng đeo sau lưng Ông Già Noel -->
+          <g class="cl-pack">
+            <!-- Gậy kẹo sọc đỏ trắng nhô ra khỏi balo -->
+            <path d="M70,32 C74,23 82,25 79,33 L70,50" fill="none" stroke="#ffffff" stroke-width="4.4" stroke-linecap="round"/>
+            <path d="M70,32 C74,23 82,25 79,33 L70,50" fill="none" stroke="#e11d48" stroke-width="4.4" stroke-dasharray="3.5 3.5" stroke-linecap="round"/>
+            <!-- Hộp quà xanh dương nhô khỏi miệng balo -->
+            <g transform="translate(55 24) rotate(-14)">
+              <rect x="0" y="0" width="13" height="13" rx="2" fill="#38bdf8" stroke="#fff" stroke-width="1"/>
+              <path d="M6.5,0 v13 M0,6.5 h13" stroke="#ffffff" stroke-width="2"/>
+            </g>
+            <!-- Hộp quà vàng ruy băng đỏ nhô khỏi miệng balo -->
+            <g transform="translate(46 28) rotate(12)">
+              <rect x="0" y="0" width="12" height="11" rx="2" fill="#fbbf24" stroke="#fff" stroke-width="1"/>
+              <path d="M6,0 v11 M0,5.5 h12" stroke="#e11d48" stroke-width="2"/>
+            </g>
+            <!-- Thân balo quà xanh lá đầy ắp có viền vàng -->
+            <path d="M47,40 Q74,36 77,58 Q78,78 54,79 Q44,78 44,58 Z" fill="#16a34a" stroke="#15803d" stroke-width="1.5"/>
+            <path d="M49,47 Q66,46 72,56" fill="none" stroke="#86efac" stroke-width="1.6" stroke-linecap="round" opacity=".6"/>
+            <path d="M46,42 Q58,46 70,41" fill="none" stroke="#ffd24c" stroke-width="2.4" stroke-linecap="round"/>
+          </g>
+
+          <!-- Tay sau nắm dây phía trên -->
+          <g class="cl-arm-b">
+            <path d="M36,48 L22,30" fill="none" stroke="#b91c1c" stroke-width="7.5" stroke-linecap="round"/>
+            <circle cx="19.5" cy="27" r="4.4" fill="#ffffff"/>
+          </g>
+
+          <!-- Thân áo đỏ Ông Già Noel + thắt lưng khoá vàng + dây đeo balo -->
+          <ellipse cx="40" cy="60" rx="14" ry="18" fill="#e11d48"/>
+          <path d="M44,44 Q52,58 46,74" fill="none" stroke="#78350f" stroke-width="3.2" stroke-linecap="round"/>
+          <rect x="26.5" y="61" width="27" height="5" rx="2" fill="#1e293b"/>
+          <rect x="33" y="60.4" width="6.5" height="6.2" rx="1.2" fill="#ffd24c"/>
+          <path d="M27,73 Q40,78 53,73" fill="none" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round"/>
+
+          <!-- Chân trước & ủng đen đang co lên -->
+          <g class="cl-leg-a">
+            <path d="M36,75 L25,84 L29,95" fill="none" stroke="#e11d48" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+            <rect x="21" y="92" width="14" height="7.5" rx="3.5" fill="#0f172a"/>
+          </g>
+
+          <!-- Đầu Ông Già Noel nhìn vào dây, râu trắng xù & mũ đỏ chỏm bông -->
+          <circle cx="36" cy="36" r="10.5" fill="#ffd9c0"/>
+          <circle cx="31" cy="34.5" r="1.4" fill="#1e293b"/>
+          <circle cx="33.5" cy="37.5" r="2.1" fill="#ff7086" opacity=".6"/>
+          <!-- Râu trắng -->
+          <path d="M25.5,37 Q32,51 44,41 Q38,37 28,37 Z" fill="#ffffff"/>
+          <!-- Mũ Noel đỏ + viền lông trắng + quả bông -->
+          <path d="M26,31 Q34,15 51,24 Q45,30 43,31 Z" fill="#e11d48"/>
+          <rect x="25" y="28" width="21" height="4.8" rx="2.4" fill="#ffffff"/>
+          <circle cx="52.5" cy="25" r="3.8" fill="#ffffff"/>
+
+          <!-- Tay trước bám chặt dây leo -->
+          <g class="cl-arm-a">
+            <path d="M39,52 L21,44" fill="none" stroke="#e11d48" stroke-width="7.8" stroke-linecap="round"/>
+            <circle cx="19" cy="43" r="4.5" fill="#ffffff"/>
+          </g>
+        </g>
+      </svg>
+    </div>
+  </div>
+
   <!-- Góc hoạt hoạ Noel dưới màn hình: Cây Thông Noel nhấp nháy (trái) + Người Tuyết vẫy tay (phải) -->
   <div class="corner-scene scene-noel scene-left" aria-hidden="true">
     <svg viewBox="0 0 130 154" width="118" height="140">
@@ -483,7 +560,7 @@
   <header class="topbar">
     <a href="./" class="brand" id="brand-link" aria-label="Quân Học Giỏi – trang chủ">
       <span class="brand-logo-wrap">
-        <img class="brand-mark brand-logo" src="./logo.png?v=2027aa" alt="Logo Đình Quân" width="40" height="40">
+        <img class="brand-mark brand-logo" src="./logo.png?v=2027ab" alt="Logo Đình Quân" width="40" height="40">
         <!-- Mũ Ông Già Noel gắn góc phải logo -->
         <svg class="santa-hat-badge" viewBox="0 0 46 38" aria-hidden="true">
           <defs>
@@ -1273,7 +1350,7 @@
       <section class="dpanel" id="dpanel-author" role="tabpanel" aria-labelledby="dtab-author" hidden>
         <div class="author-card">
           <div class="author-crest-wrap">
-            <div class="author-crest"><img src="./logo.png?v=2027aa" alt="Logo Nguyễn Đình Quân"></div>
+            <div class="author-crest"><img src="./logo.png?v=2027ab" alt="Logo Nguyễn Đình Quân"></div>
             <svg class="santa-hat-badge hat-lg" viewBox="0 0 46 38" aria-hidden="true">
               <path d="M5,23 C10,5 25,1 35,12 C38,15 40,20 40,24 C34,19 25,18 22,22 Z" fill="url(#santaHatGrad)" stroke="#8c0c1d" stroke-width="0.8"/>
               <path d="M12,17 C16,10 24,8 31,13" fill="none" stroke="rgba(255,255,255,.38)" stroke-width="1.8" stroke-linecap="round"/>
