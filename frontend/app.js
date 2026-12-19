@@ -1198,6 +1198,7 @@
   function syncWatchingClass() {
     const playing = Boolean(!el.watch.hidden && started && isPlayerPlaying());
     document.body.classList.toggle("watching-playing", playing);
+    el.player.classList.toggle("is-paused", Boolean(!el.watch.hidden && started && !playing));
     if (playing) {
       cancelAudioSuspend();
       if (typeof startPlaybackLoop === "function") startPlaybackLoop();
@@ -4383,8 +4384,9 @@
     updateAudioUnlockBanner();
     persistActiveJob(true);
   });
-  el.video.addEventListener("seeking", stopStemNodes);
+  el.video.addEventListener("seeking", () => { stopStemNodes(); revealControls(3600); });
   el.video.addEventListener("seeked", () => {
+    revealControls(3400);
     prefetchAudioStems();
     syncDualAudio(true);
     if (typeof syncPlaybackStep === "function") syncPlaybackStep();
@@ -4480,6 +4482,7 @@
     lastSubMetaKey = "";
     destroyYtPlayer();
     document.body.classList.remove("watching-playing");
+    el.player.classList.remove("is-paused");
     scheduleAudioSuspend(1500);
     el.audioUnlockBtn.hidden = true;
     if (hls) { hls.destroy(); hls = null; }
@@ -4996,7 +4999,7 @@
   el.video.addEventListener("webkitendfullscreen", () => { updateFsUi(); applyAudioGains(); syncDualAudio(true); });
 
   el.player.addEventListener("mousemove", () => revealControls(2200));
-  el.player.addEventListener("touchstart", () => revealControls(2500), { passive: true });
+  el.player.addEventListener("touchstart", () => revealControls(3800), { passive: true });
   el.player.addEventListener("mouseleave", () => {
     if (isAnyFs() && !el.player.classList.contains("mixer-open")) {
       clearTimeout(ctlTimer);

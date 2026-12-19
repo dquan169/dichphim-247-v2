@@ -358,10 +358,11 @@ body.eco-mode .drawer-backdrop,
 body.eco-mode .status { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
 body.eco-mode .topbar { background: var(--bg) !important; }
 
-/* Khi đang xem phim: vẫn giữ tuyết nhỏ nhẹ nhàng ở giao diện Noel (giảm độ mờ để không che phụ đề), tắt hẳn khi toàn màn hình */
+/* Khi đang xem phim: vẫn giữ tuyết nhỏ nhẹ nhàng ở nền giao diện Noel (nằm phía sau khung video để không che phim & phụ đề), ẩn dây thông & tắt hẳn khi toàn màn hình */
 html:not([data-theme="noel2027"]) body.is-watching .festive-canvas,
 html:not([data-theme="noel2027"]) body.watching-playing .festive-canvas,
 body.fs-lock .festive-canvas,
+body.is-watching .festive-garland,
 body.is-watching .tet-couplet,
 body.is-watching .corner-scene,
 body.is-watching .santa-sleigh,
@@ -377,7 +378,7 @@ body.fs-lock .reindeer-parade,
 body.fs-lock .santa-climber,
 body.fs-lock .corner-scene,
 body.fs-lock .tet-couplet { display: none !important; }
-html[data-theme="noel2027"] body.is-watching .festive-canvas { opacity: .45; }
+html[data-theme="noel2027"] body.is-watching .festive-canvas { z-index: 2; opacity: .52; }
 body.is-watching .aurora-wash,
 body.watching-playing .aurora-wash { animation: none !important; opacity: .28; }
 body.is-watching .bulb,
@@ -922,21 +923,35 @@ body.fs-lock .stage {
 }
 
 .subs {
-  position: absolute; left: 50%; bottom: 10%; transform: translateX(-50%); width: min(96%, 1120px);
+  position: absolute; left: 50%; bottom: max(14px, 7.5%); transform: translateX(-50%); width: min(96%, 1120px);
   display: flex; flex-direction: column; align-items: center; gap: .22em; pointer-events: none; text-align: center;
-  font-size: calc(clamp(12.5px, 1.75vw, 23px) * var(--sub-scale)); transition: bottom .25s ease; z-index: 3;
+  font-size: calc(clamp(12.5px, 1.75vw, 23px) * var(--sub-scale)); transition: bottom .22s ease; z-index: 3;
 }
 .player:fullscreen .subs,
 .player:-webkit-full-screen .subs,
 .player.pseudo-fs .subs {
   width: min(94%, 1060px);
   font-size: calc(clamp(13.5px, 1.9vw, 28px) * var(--sub-scale));
-  bottom: max(16px, 4.5%);
+  bottom: max(18px, calc(env(safe-area-inset-bottom, 0px) + 14px), 4.5%);
 }
-.player.controls-visible .subs { bottom: 16%; }
+/* Nâng phụ đề vượt hẳn thanh tua thời gian gốc trên iPhone/Android mỗi khi chạm video hoặc đang tạm dừng */
+.player.controls-visible .subs,
+.player.is-paused .subs {
+  bottom: max(60px, 24%);
+}
 .player:fullscreen.controls-visible .subs,
 .player:-webkit-full-screen.controls-visible .subs,
-.player.pseudo-fs.controls-visible .subs {
+.player.pseudo-fs.controls-visible .subs,
+.player:fullscreen.is-paused .subs,
+.player:-webkit-full-screen.is-paused .subs,
+.player.pseudo-fs.is-paused .subs {
+  bottom: max(68px, calc(env(safe-area-inset-bottom, 0px) + 58px), 16%);
+}
+.player.pseudo-fs.fs-rotated .subs {
+  bottom: max(16px, env(safe-area-inset-left, 0px), 4.5%);
+}
+.player.pseudo-fs.fs-rotated.controls-visible .subs,
+.player.pseudo-fs.fs-rotated.is-paused .subs {
   bottom: max(64px, 16%);
 }
 /* Đảm bảo phụ đề trên video luôn gọn đúng 1 hàng chữ duy nhất, không bao giờ tràn 2–4 dòng che phim */
@@ -978,35 +993,59 @@ body.fs-lock .stage {
 .spinner { width: 34px; height: 34px; border-radius: 50%; border: 3px solid hsl(0 0% 100% / .12); border-top-color: var(--accent); animation: spin .9s linear infinite; }
 
 .audio-unlock-pill {
-  position: absolute; top: max(12px, env(safe-area-inset-top, 12px)); left: max(12px, env(safe-area-inset-left, 12px)); z-index: 6;
-  height: 36px; padding: 0 13px; border: 0; border-radius: 999px; cursor: pointer;
-  display: inline-flex; align-items: center; gap: 7px;
-  font-size: 12.5px; font-weight: 700; color: var(--accent-ink);
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 6;
+  height: 34px; max-width: calc(100% - 104px); padding: 0 12px; border: 0; border-radius: 999px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: 12px; font-weight: 700; color: var(--accent-ink);
   background: linear-gradient(180deg, hsl(44 98% 66%), var(--accent-2));
   box-shadow: 0 8px 24px -6px hsl(0 0% 0% / .75);
 }
-.audio-unlock-pill svg { width: 16px; height: 16px; }
+.audio-unlock-pill svg { width: 16px; height: 16px; flex: 0 0 auto; }
 
+/* Ở chế độ xem thường (inline), tuyệt đối KHÔNG cộng env(safe-area-inset-top) để nút nổi không bị đẩy tụt xuống giữa video đè nút Play */
 .player-tools {
   position: absolute;
-  top: max(12px, env(safe-area-inset-top, 12px));
-  right: max(12px, env(safe-area-inset-right, 12px));
+  top: 12px;
+  right: 12px;
   z-index: 5;
-  display: flex; align-items: center; gap: 8px;
+  display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px;
+  max-width: calc(100% - 24px);
   opacity: 0; pointer-events: none; transition: opacity .22s ease;
 }
 .player:hover .player-tools,
 .player.controls-visible .player-tools,
 .player.mixer-open .player-tools { opacity: 1; pointer-events: auto; }
-@media (hover: none), (pointer: coarse) {
-  .player:not(.pseudo-fs):not(:fullscreen) .player-tools { opacity: .94; pointer-events: auto; }
+/* Trên điện thoại / cảm ứng khi xem inline: đã có bộ chỉnh Âm lượng + nút Toàn màn hình ngay dưới video, ẩn nút nổi đè khung phim để không che nút Play/Tua/Loa gốc iOS */
+@media (max-width: 760px), (hover: none), (pointer: coarse) {
+  .player:not(.pseudo-fs):not(:fullscreen) .player-tools,
+  .player:not(.pseudo-fs):not(:fullscreen) .fs-mixer-pop {
+    display: none !important;
+  }
 }
-/* Trong toàn màn hình: chỉ hiện nút nổi khi chạm / di chuyển chuột hoặc mở mixer */
+/* Trong toàn màn hình: chỉ hiện nút nổi khi chạm / di chuyển chuột hoặc mở mixer, đồng thời né tai thỏ/Dynamic Island chuẩn xác */
 .player.pseudo-fs .player-tools,
 .player:fullscreen .player-tools,
 .player:-webkit-full-screen .player-tools {
+  top: max(12px, env(safe-area-inset-top, 12px));
+  right: max(12px, env(safe-area-inset-right, 12px));
   opacity: 0 !important;
   pointer-events: none !important;
+}
+.player.pseudo-fs .audio-unlock-pill,
+.player:fullscreen .audio-unlock-pill,
+.player:-webkit-full-screen .audio-unlock-pill {
+  top: max(12px, env(safe-area-inset-top, 12px));
+  left: max(12px, env(safe-area-inset-left, 12px));
+  transform: none;
+  max-width: calc(100% - 24px);
+}
+.player.pseudo-fs.fs-rotated .player-tools {
+  top: max(12px, env(safe-area-inset-right, 12px));
+  right: max(12px, env(safe-area-inset-bottom, 12px));
+}
+.player.pseudo-fs.fs-rotated .audio-unlock-pill {
+  top: max(12px, env(safe-area-inset-right, 12px));
+  left: max(12px, env(safe-area-inset-top, 12px));
 }
 .player.pseudo-fs.controls-visible .player-tools,
 .player.pseudo-fs.mixer-open .player-tools,
@@ -1021,7 +1060,7 @@ body.fs-lock .stage {
 .overlay-btn {
   height: 38px; padding: 0 12px; display: inline-flex; align-items: center; gap: 6px;
   border: 0; border-radius: 10px; cursor: pointer;
-  font-size: 12.5px; font-weight: 600; color: #fff;
+  font-size: 12.5px; font-weight: 600; color: #fff; white-space: nowrap; flex: 0 0 auto;
   background: hsl(0 0% 6% / .72); box-shadow: 0 0 0 1px hsl(0 0% 100% / .16) inset;
   backdrop-filter: blur(8px); transition: background .2s, transform .15s, color .2s, box-shadow .2s;
 }
@@ -1035,13 +1074,23 @@ body.fs-lock .stage {
 }
 
 .fs-mixer-pop {
-  position: absolute; top: calc(max(12px, env(safe-area-inset-top, 12px)) + 44px);
-  right: max(12px, env(safe-area-inset-right, 12px));
+  position: absolute; top: 56px;
+  right: 12px;
   z-index: 6; width: min(300px, calc(100% - 24px));
   padding: 12px 14px; border-radius: 12px;
   display: flex; flex-direction: column; gap: 10px;
   background: hsl(0 0% 7% / .94); box-shadow: var(--shadow), 0 0 0 1px var(--line-2) inset;
   backdrop-filter: blur(10px);
+}
+.player.pseudo-fs .fs-mixer-pop,
+.player:fullscreen .fs-mixer-pop,
+.player:-webkit-full-screen .fs-mixer-pop {
+  top: calc(max(12px, env(safe-area-inset-top, 12px)) + 44px);
+  right: max(12px, env(safe-area-inset-right, 12px));
+}
+.player.pseudo-fs.fs-rotated .fs-mixer-pop {
+  top: calc(max(12px, env(safe-area-inset-right, 12px)) + 44px);
+  right: max(12px, env(safe-area-inset-bottom, 12px));
 }
 .fs-vol-row { display: grid; grid-template-columns: 102px 1fr 42px; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); }
 .fs-vol-row[hidden] { display: none; }
@@ -1534,7 +1583,8 @@ html[data-theme="noel2027"] .drawer-theme-row .theme-chip[data-theme-val="noel20
 }
 @media (max-width: 760px) {
   .topbar { padding: 12px 12px; gap: 8px; }
-  .brand { gap: 12px; font-size: 15.5px; }
+  .brand { gap: 10px; font-size: 15px; min-width: 0; }
+  .brand-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .brand-mark { width: 38px; height: 38px; }
   .santa-hat-badge { top: -10px; right: -9px; width: 25px; height: 22px; }
   .santa-sleigh svg { width: 248px; height: 54px; }
@@ -1545,13 +1595,21 @@ html[data-theme="noel2027"] .drawer-theme-row .theme-chip[data-theme-val="noel20
   .santa-climber .climber-rope { left: 10px; width: 2.5px; }
   .santa-climber .climber-actor svg { width: 52px; height: 68px; }
   .season-mark { display: none; }
-  .topbar-right { gap: 6px; }
+  .topbar-right { gap: 6px; flex: 0 0 auto; }
   .topbar .btn {
     height: 36px; padding: 0 10px; font-size: 12px; gap: 5px;
     color: var(--text);
     background: hsl(210 36% 100% / .11);
     box-shadow: 0 0 0 1px hsl(210 42% 100% / .20) inset;
   }
+  body.is-watching .topbar { gap: 5px; padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
+  body.is-watching .brand { gap: 6px; font-size: 12.5px; letter-spacing: -.025em; }
+  body.is-watching .brand-mark { width: 32px; height: 32px; }
+  body.is-watching .santa-hat-badge { top: -8px; right: -7px; width: 21px; height: 18px; }
+  body.is-watching .topbar-right { gap: 4px; }
+  body.is-watching .topbar .btn { height: 32px; padding: 0 7px; font-size: 11px; }
+  body.is-watching .topbar .menu-btn { padding: 0 7px 0 4px; gap: 4px; }
+  body.is-watching .topbar-login-btn { display: none; }
   .topbar .menu-btn { padding: 0 10px 0 6px; gap: 6px; }
   .topbar .btn-icon-label { display: none; }
   .hide-xs { display: none; }
@@ -1572,7 +1630,8 @@ html[data-theme="noel2027"] .drawer-theme-row .theme-chip[data-theme-val="noel20
   .url-bar .btn { padding: 0 16px; }
   .url-bar .btn-label { display: none; }
   .player { margin: 0 calc(-1 * clamp(16px, 4vw, 40px)); border-radius: 0; }
-  .overlay-btn { height: 34px; padding: 0 10px; font-size: 12px; }
+  .overlay-btn { height: 32px; padding: 0 9px; font-size: 11.5px; gap: 4px; }
+  .overlay-btn svg { width: 15px; height: 15px; }
   .mixer-bar { padding: 11px 12px; gap: 10px 14px; }
   .vol-control { flex: 1 1 100%; }
   .mixer-fs-btn { width: 100%; margin-left: 0; }
