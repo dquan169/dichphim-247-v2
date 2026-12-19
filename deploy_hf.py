@@ -41,6 +41,7 @@ def deploy_static(api_url: str, space_repo: str = "dquan169/dichphim") -> str:
         CommitOperationAdd(path_in_repo="app.js", path_or_fileobj=str(fe / "app.js")),
         CommitOperationAdd(path_in_repo="logo.png", path_or_fileobj=str(fe / "logo.png")),
         CommitOperationAdd(path_in_repo="favicon.png", path_or_fileobj=str(fe / "favicon.png")),
+        CommitOperationAdd(path_in_repo="apple-touch-icon.png", path_or_fileobj=str(fe / "apple-touch-icon.png")),
         CommitOperationAdd(path_in_repo="manifest.webmanifest", path_or_fileobj=str(fe / "manifest.webmanifest")),
         CommitOperationAdd(path_in_repo="sw.js", path_or_fileobj=str(fe / "sw.js")),
         CommitOperationAdd(
