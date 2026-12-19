@@ -123,11 +123,21 @@ def can_stream_copy_video(streams: list[dict]) -> bool:
     return False
 
 
-def build_segmenter_cmd(streams: list[dict], out_dir: Path, chunk: int, is_live: bool) -> list[str]:
+def build_segmenter_cmd(
+    streams: list[dict],
+    out_dir: Path,
+    chunk: int,
+    is_live: bool,
+    start_at: float = 0.0,
+    segment_start_number: int = 0,
+    csv_name: str = "segments.csv",
+) -> list[str]:
     """Một tiến trình ffmpeg đọc luồng nguồn (VOD, live, link media trực tiếp hoặc tệp tải lên) và cắt thành các đoạn .ts đều nhau.
     Ưu tiên -c:v copy khi luồng gốc đã là H.264 (không mã hoá lại video -> giảm >95% tải CPU và tăng tốc 20x trên Render Free).
+    Hỗ trợ tua nhanh bằng -ss trước -i (HTTP Range) để dịch tiếp đúng đoạn đang xem thay vì dịch lại từ 00:00.
     Nếu nguồn chỉ có âm thanh (MP3/M4A/WAV...), tự tạo nền hình đen nhẹ để trình phát HLS phát mượt kèm phụ đề.
     """
+    seek_sec = max(0.0, float(start_at or 0.0)) if not is_live else 0.0
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"]
     v_idx = a_idx = None
     for i, s in enumerate(streams):
@@ -150,6 +160,8 @@ def build_segmenter_cmd(streams: list[dict], out_dir: Path, chunk: int, is_live:
                 cmd += ["-headers", hdr]
             if "m3u8" not in (s.get("protocol") or ""):
                 cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+        if seek_sec > 1.0:
+            cmd += ["-ss", f"{seek_sec:.3f}"]
         cmd += ["-i", s["url"]]
         if s.get("has_video") and v_idx is None:
             v_idx = i
@@ -199,13 +211,18 @@ def build_segmenter_cmd(streams: list[dict], out_dir: Path, chunk: int, is_live:
     else:
         cmd += ["-c:a", "aac", "-b:a", "96k", "-ar", str(SR), "-ac", "2"]
 
+    if seek_sec > 1.0:
+        cmd += ["-avoid_negative_ts", "make_zero"]
+
     cmd += [
         "-muxdelay", "0", "-muxpreload", "0",
         "-f", "segment", "-segment_time", str(chunk), "-segment_format", "mpegts",
-        "-segment_list", str(out_dir / "segments.csv"), "-segment_list_type", "csv",
+        "-segment_list", str(out_dir / csv_name), "-segment_list_type", "csv",
         "-segment_list_flags", "+live",
-        str(out_dir / "seg_%05d.ts"),
     ]
+    if segment_start_number > 0:
+        cmd += ["-segment_start_number", str(int(segment_start_number))]
+    cmd.append(str(out_dir / "seg_%05d.ts"))
     return cmd
 
 
@@ -226,12 +243,25 @@ def build_ytdlp_pipe_cmd(url: str) -> list[str]:
     return cmd
 
 
-def build_pipe_segmenter_cmd(out_dir: Path, chunk: int, is_live: bool, copy_video: bool = False) -> list[str]:
+def build_pipe_segmenter_cmd(
+    out_dir: Path,
+    chunk: int,
+    is_live: bool,
+    copy_video: bool = False,
+    start_at: float = 0.0,
+    segment_start_number: int = 0,
+    csv_name: str = "segments.csv",
+) -> list[str]:
     """Đọc luồng media trực tiếp từ stdin (do yt-dlp bơm vào) và cắt phân đoạn HLS."""
+    seek_sec = max(0.0, float(start_at or 0.0)) if not is_live else 0.0
     enc_threads = "2" if (os.cpu_count() or 2) <= 2 else "3"
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error",
         "-i", "pipe:0",
+    ]
+    if seek_sec > 1.0:
+        cmd += ["-ss", f"{seek_sec:.3f}"]
+    cmd += [
         "-map", "0:v:0", "-map", "0:a:0?",
     ]
     if not is_live:
@@ -247,13 +277,17 @@ def build_pipe_segmenter_cmd(out_dir: Path, chunk: int, is_live: bool, copy_vide
             "-force_key_frames", f"expr:gte(t,n_forced*{chunk})", "-sc_threshold", "0",
             "-c:a", "aac", "-b:a", "96k", "-ar", str(SR), "-ac", "2",
         ]
+    if seek_sec > 1.0:
+        cmd += ["-avoid_negative_ts", "make_zero"]
     cmd += [
         "-muxdelay", "0", "-muxpreload", "0",
         "-f", "segment", "-segment_time", str(chunk), "-segment_format", "mpegts",
-        "-segment_list", str(out_dir / "segments.csv"), "-segment_list_type", "csv",
+        "-segment_list", str(out_dir / csv_name), "-segment_list_type", "csv",
         "-segment_list_flags", "+live",
-        str(out_dir / "seg_%05d.ts"),
     ]
+    if segment_start_number > 0:
+        cmd += ["-segment_start_number", str(int(segment_start_number))]
+    cmd.append(str(out_dir / "seg_%05d.ts"))
     return cmd
 
 
@@ -371,6 +405,31 @@ async def video_start_time(path: Path) -> float:
         return float(json.loads(out)["streams"][0]["start_time"])
     except Exception:
         return 0.0
+
+
+async def stream_start_times(path: Path) -> tuple[float, float | None]:
+    """Đọc start_time của cả video và audio trong 1 lần gọi ffprobe để đồng bộ chính xác sau khi tua nhanh -ss."""
+    out = await run([
+        "ffprobe", "-v", "error",
+        "-show_entries", "stream=codec_type,start_time",
+        "-of", "json", str(path),
+    ])
+    v_start = 0.0
+    a_start: float | None = None
+    try:
+        for s in json.loads(out).get("streams") or []:
+            ctype = (s.get("codec_type") or "").lower()
+            st = s.get("start_time")
+            if st is None:
+                continue
+            val = float(st)
+            if ctype == "video" and v_start == 0.0:
+                v_start = val
+            elif ctype == "audio" and a_start is None:
+                a_start = val
+    except Exception:
+        pass
+    return v_start, a_start
 
 
 async def mux(raw_ts: Path, pcm: np.ndarray, out_ts: Path, start: float | None = None) -> float:

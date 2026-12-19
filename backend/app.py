@@ -32,16 +32,25 @@ _ADMIN_FAILS: dict[str, list[float]] = defaultdict(list)
 
 
 async def _keepalive_loop():
-    """Giữ máy chủ Render không bị ngủ giữa chừng khi đang có video dài dịch nền (kể cả khi người dùng chuyển sang app khác)."""
-    ext_url = (os.getenv("RENDER_EXTERNAL_URL") or config.PUBLIC_BACKEND_URL or "").strip().rstrip("/")
+    """Giữ máy chủ Render không bị ngủ giữa chừng khi đang có video dịch nền hoặc người dùng vừa tạm dừng chuyển sang app khác (FB/Zalo...)."""
+    ext_url = (
+        os.getenv("RENDER_EXTERNAL_URL")
+        or config.PUBLIC_BACKEND_URL
+        or ("https://dichphim-live.onrender.com" if os.getenv("RENDER") else "")
+    ).strip().rstrip("/")
     if not ext_url:
         return
     ping_url = f"{ext_url}/api/ping"
     while True:
         await asyncio.sleep(240)
         try:
-            running = any(j.status in ("resolving", "processing") for j in JOBS.values())
-            if running:
+            now = time.time()
+            keep_alive = any(
+                j.status in ("resolving", "processing")
+                or (j.status in ("paused", "done") and (now - getattr(j, "last_access", j.created)) < 5400)
+                for j in JOBS.values()
+            )
+            if keep_alive:
                 async with httpx.AsyncClient(timeout=10.0) as client:
                     await client.get(ping_url)
         except asyncio.CancelledError:
@@ -112,6 +121,8 @@ class CreateJob(BaseModel):
     audio_mode: str = "separate"
     chunk_seconds: int = 10
     engine: str = "auto"
+    start_at: float = 0.0
+    force_new: bool = False
 
 
 class UpdateJobVoice(BaseModel):
@@ -715,6 +726,50 @@ async def clear_history(
 
 
 # ---------- Phiên dịch video trực tiếp ----------
+def _normalize_match_url(u: str) -> str:
+    return (u or "").strip().rstrip("/")
+
+
+def _find_reusable_job(url: str, target_lang: str, start_at: float = 0.0) -> Job | None:
+    """Tìm phiên dịch đã có trên máy chủ cho cùng link video & ngôn ngữ để mở lại ngay (không dịch lại từ đầu)."""
+    norm = _normalize_match_url(url)
+    if not norm:
+        return None
+    want_start = max(0.0, float(start_at or 0.0))
+    candidates: list[Job] = []
+    for j in JOBS.values():
+        if j.status == "error" or j.source_type == "upload":
+            continue
+        if _normalize_match_url(j.url) != norm:
+            continue
+        if (j.opts.target_lang or "vi") != (target_lang or "vi"):
+            continue
+        # Phiên cũ chỉ dùng lại được nếu nó đã bao phủ (hoặc bắt đầu trước/ngay sát) mốc người dùng muốn xem
+        if j.time_offset > want_start + 4.0:
+            continue
+        if j.status == "stopped" and j.published <= 0:
+            continue
+        candidates.append(j)
+    if not candidates:
+        return None
+    # Ưu tiên phiên đang chạy/đã dịch nhiều nhất, sau đó là mới nhất
+    def _rank(j: Job):
+        active_score = 2 if j.status in ("resolving", "processing", "paused") else (1 if j.status == "done" else 0)
+        return (active_score, j.published, j.created)
+    return max(candidates, key=_rank)
+
+
+@app.get("/api/jobs/match")
+async def match_existing_job(url: str, target_lang: str = "vi", start_at: float = 0.0):
+    from .resolver import extract_first_url
+    clean_url = extract_first_url(url)
+    job = _find_reusable_job(clean_url, target_lang, start_at)
+    if not job:
+        return {"found": False, "job": None}
+    job.last_access = time.time()
+    return {"found": True, "job": job.to_dict()}
+
+
 @app.post("/api/jobs")
 async def create_job(
     body: CreateJob,
@@ -733,6 +788,16 @@ async def create_job(
     if not has_gemini and not has_whisper:
         raise HTTPException(503, "Máy chủ AI đang bảo trì. Vui lòng thử lại sau.")
 
+    start_at = max(0.0, float(body.start_at or 0.0))
+    if not body.force_new:
+        existing = _find_reusable_job(url, body.target_lang, start_at)
+        if existing is not None:
+            existing.last_access = time.time()
+            # Nếu phiên cũ bị dừng giữa chừng nhưng vẫn còn dữ liệu đã dịch → tự nối tiếp luôn!
+            if existing.status == "stopped":
+                await existing.resume()
+            return existing.to_dict()
+
     active = [j for j in JOBS.values() if j.active]
     if len(active) >= config.MAX_ACTIVE_JOBS:
         await min(active, key=lambda j: j.created).stop()
@@ -749,7 +814,7 @@ async def create_job(
         dub_style=body.dub_style,
         dub_speed=body.dub_speed,
     )
-    job = Job(url, opts)
+    job = Job(url, opts, start_at=start_at)
     JOBS[job.id] = job
     asyncio.create_task(job.run())
 
@@ -757,7 +822,7 @@ async def create_job(
     ip = _client_ip(request)
     auth_store.upsert_history(user, ip, {
         "id": job.id, "job_id": job.id, "url": url, "title": "Đang lấy thông tin…",
-        "target_lang": opts.target_lang,
+        "target_lang": opts.target_lang, "last_time": start_at,
     })
     return job.to_dict()
 
@@ -936,6 +1001,7 @@ def _job(job_id: str) -> Job:
             JOBS[job.id] = job
     if not job:
         raise HTTPException(404, "Không tìm thấy phiên dịch")
+    job.last_access = time.time()
     return job
 
 
@@ -969,10 +1035,11 @@ async def pause_job(job_id: str):
 
 
 @app.post("/api/jobs/{job_id}/resume")
-async def resume_job(job_id: str):
+async def resume_job(job_id: str, since: int | None = None):
     job = _job(job_id)
     resumed = await job.resume()
-    return {"ok": True, "resumed": resumed, "job": job.to_dict(since=len(job.cues))}
+    cue_since = len(job.cues) if since is None else max(0, since)
+    return {"ok": True, "resumed": resumed, "job": job.to_dict(since=cue_since)}
 
 
 @app.post("/api/jobs/{job_id}/stop")
@@ -993,13 +1060,14 @@ async def subtitles(job_id: str, fmt: str, bilingual: bool = False):
     if fmt not in ("srt", "vtt"):
         raise HTTPException(404)
     job = _job(job_id)
+    off = float(getattr(job, "time_offset", 0.0) or 0.0)
     cues = sorted(job.cues, key=lambda c: c["start"])
     out = ["WEBVTT", ""] if fmt == "vtt" else []
     sep = "." if fmt == "vtt" else ","
     for k, c in enumerate(cues, 1):
         if fmt == "srt":
             out.append(str(k))
-        out.append(f"{_ts(c['start'], sep)} --> {_ts(c['end'], sep)}")
+        out.append(f"{_ts(off + c['start'], sep)} --> {_ts(off + c['end'], sep)}")
         out.append(c["tr"])
         if bilingual and c["text"]:
             out.append(c["text"])
@@ -1015,6 +1083,9 @@ async def media_file(job_id: str, name: str):
         r"(index\.m3u8|seg_\d{5}\.ts|bg_\d{5}\.mp3|speech_\d{5}\.mp3|voice_\d{5}(?:_[a-f0-9]{6,16})?\.mp3)", name
     ):
         raise HTTPException(404)
+    j = JOBS.get(job_id)
+    if j is not None:
+        j.last_access = time.time()
     path = config.DATA_DIR / job_id / "out" / name
     if not path.exists():
         raise HTTPException(404)

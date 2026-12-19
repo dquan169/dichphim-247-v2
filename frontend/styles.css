@@ -1002,6 +1002,32 @@ body.fs-lock .stage {
 }
 .audio-unlock-pill svg { width: 16px; height: 16px; flex: 0 0 auto; }
 
+/* Nhãn nhỏ gọn không chặn cảm ứng khi video tự tạm dừng chờ AI dịch đoạn kế tiếp (người dùng vẫn tua lùi xem lại thoải mái) */
+.buffer-wait-pill {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 6;
+  max-width: calc(100% - 96px); padding: 6px 12px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 7px;
+  pointer-events: none; user-select: none;
+  font-size: 11.5px; font-weight: 600; color: #fff; white-space: nowrap;
+  background: hsl(214 36% 8% / .84);
+  box-shadow: 0 6px 20px -4px hsl(0 0% 0% / .75), 0 0 0 1px hsl(44 92% 62% / .42) inset;
+}
+.buffer-wait-pill span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.buffer-wait-pill[hidden] { display: none; }
+.buffer-wait-pill .mini-spin {
+  width: 13px; height: 13px; flex: 0 0 auto; border-radius: 50%;
+  border: 2px solid hsl(0 0% 100% / .22); border-top-color: var(--accent);
+  animation: spin .85s linear infinite;
+}
+.player.pseudo-fs .buffer-wait-pill,
+.player:fullscreen .buffer-wait-pill,
+.player:-webkit-full-screen .buffer-wait-pill {
+  top: max(12px, env(safe-area-inset-top, 12px));
+}
+.player.pseudo-fs.fs-rotated .buffer-wait-pill {
+  top: max(12px, env(safe-area-inset-right, 12px));
+}
+
 /* Ở chế độ xem thường (inline), tuyệt đối KHÔNG cộng env(safe-area-inset-top) để nút nổi không bị đẩy tụt xuống giữa video đè nút Play */
 .player-tools {
   position: absolute;
