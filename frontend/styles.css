@@ -1118,15 +1118,7 @@ body.fs-lock .stage {
 }
 .spinner { width: 34px; height: 34px; border-radius: 50%; border: 3px solid hsl(0 0% 100% / .12); border-top-color: var(--accent); animation: spin .9s linear infinite; }
 
-.audio-unlock-pill {
-  position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 6;
-  height: 34px; max-width: calc(100% - 104px); padding: 0 12px; border: 0; border-radius: 999px; cursor: pointer;
-  display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  font-size: 12px; font-weight: 700; color: var(--accent-ink);
-  background: linear-gradient(180deg, hsl(44 98% 66%), var(--accent-2));
-  box-shadow: 0 8px 24px -6px hsl(0 0% 0% / .75);
-}
-.audio-unlock-pill svg { width: 16px; height: 16px; flex: 0 0 auto; }
+.audio-unlock-pill { display: none !important; }
 
 /* Nhãn nhỏ gọn không chặn cảm ứng khi video tự tạm dừng chờ AI dịch đoạn kế tiếp (người dùng vẫn tua lùi xem lại thoải mái) */
 .buffer-wait-pill {

@@ -209,7 +209,7 @@
     dubVol: $("#dub-vol"), dubVolVal: $("#dub-vol-val"), dubMuteBtn: $("#dub-mute-btn"),
     origSpeechControl: $("#orig-speech-control"), origSpeechVol: $("#orig-speech-vol"), origSpeechVolVal: $("#orig-speech-vol-val"), origSpeechMuteBtn: $("#orig-speech-mute-btn"),
     origVol: $("#orig-vol"), origVolVal: $("#orig-vol-val"), origMuteBtn: $("#orig-mute-btn"),
-    title: $("#video-title"), sub: $("#video-sub"), download: $("#download-btn"), stop: $("#stop-btn"),
+    title: $("#video-title"), sub: $("#video-sub"), download: $("#download-btn"), restartStartBtn: $("#restart-start-btn"), stop: $("#stop-btn"),
     size: $("#sub-size"), transcript: $("#transcript"), cueCount: $("#cue-count"), autoscroll: $("#autoscroll"),
     logs: $("#logs"), statDone: $("#stat-done"), statSpeed: $("#stat-speed"), statBuffer: $("#stat-buffer"),
     lang: $("#target-lang"),
@@ -1224,9 +1224,16 @@
   let lastDriftResyncAt = 0;
   let hiddenSinceAt = 0, lastAwayMs = 0;
   let audioCtxClockVal = 0, audioCtxClockAt = 0, lastAudioRecreateAt = 0;
-  let audioResumeInFlight = false;
+  let lastAutoResumeAt = 0, gestureRecreateTimer = null, interruptedGestureCount = 0;
+  let appMutedVideo = false, userNativeMuted = false;
 
   let previewAudio = null, previewBtnActive = null;
+
+  // Giữ nguyên đoạn đầu video (00:00) nếu đang ở 90 giây đầu; nếu đang ở xa hơn (>90s) thì chừa đệm lùi 15s và hiện nút «Xem lại từ đầu»
+  function computeSafeResumeStartAt(origTime) {
+    const t = Math.max(0, Number(origTime || 0));
+    return t > 90 ? Math.max(0, t - 15) : 0;
+  }
 
   function setBufferWait(on, msg) {
     waitingForBuffer = Boolean(on);
@@ -1258,7 +1265,7 @@
   }
 
   function getPlayableBgAhead() {
-    if (!job || !useWebAudioOrig()) return 999;
+    if (!job || !hasLegacySilentTrack()) return 999;
     const segs = job.segments_audio || [];
     const t = getPlayerTime();
     const k0 = findAudioSegmentIndex(segs, t);
@@ -1296,8 +1303,8 @@
     let vidAhead = hasRanges
       ? Math.max(0, bestAhead)
       : (el.video.readyState >= 2 && job ? Math.max(0, Number(job.published_duration || 0) - t) : 0);
-    // Nếu đang dùng âm thanh nền WebAudio (video tĩnh) và phiên server đã mất, không cho phát vượt quá phần bg_*.mp3 thực có trong RAM!
-    if (serverSessionLost && useWebAudioOrig()) {
+    // Chỉ chặn theo bgBuffers khi kết nối phiên cũ silent_video_track (không có âm nền trong seg_*.ts)
+    if (serverSessionLost && hasLegacySilentTrack()) {
       vidAhead = Math.min(vidAhead, getPlayableBgAhead());
     }
     return Math.max(0, vidAhead);
@@ -2354,25 +2361,54 @@
   }
 
   function updateAudioUnlockBanner() {
-    const needWebAudio = Boolean(useWebAudioOrig() || (job && job.options && job.options.voice !== "off"));
-    const needUnlock = Boolean(
-      job && job.dual_audio && started && isPlayerPlaying() &&
-      needWebAudio && audioCtx && audioCtx.state !== "running"
-    );
-    el.audioUnlockBtn.hidden = !needUnlock;
+    // Không bao giờ hiện nút cam che giữa khung hình video gây khó chịu
+    if (el.audioUnlockBtn) el.audioUnlockBtn.hidden = true;
   }
 
   const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  // Khi backend cung cấp luồng video tĩnh (silent_video_track = true), cả 3 kênh:
-  // âm thanh nền/nhạc hát gốc (bg_*.mp3 -> origGain), giọng nói gốc tách riêng (speech_*.mp3 -> origSpeechGain)
-  // và giọng thuyết minh (voice_*.mp3 -> dubGain) đều chạy mượt qua WebAudio trong khi <video> LUÔN mở loa.
-  const useWebAudioOrig = () => Boolean(job && job.silent_video_track && !isYtMode());
+  // Ưu tiên phát âm thanh nền gốc (bg) trực tiếp từ luồng HLS <video> (embedded_bg_track = true)
+  // để trên iPhone/Safari/PWA luôn có tiếng gốc 100% bền bỉ ngay cả khi để nền lâu hoặc bật công tắc im lặng.
+  // Chỉ dùng WebAudio bg_*.mp3 khi kết nối backend cũ (silent_video_track) HOẶC khi người dùng iOS chủ động kéo thanh Âm thanh nền xuống 1%–89%.
+  const hasEmbeddedBg = () => Boolean(job && job.embedded_bg_track && !isYtMode());
+  const hasLegacySilentTrack = () => Boolean(job && job.silent_video_track && !job.embedded_bg_track && !isYtMode());
+  const hasSeparatedStems = () => Boolean(job && (job.embedded_bg_track || job.silent_video_track) && !isYtMode());
+  const wantIosWebAudioBg = () => Boolean(hasEmbeddedBg() && IS_IOS && !origMuted && effectiveOrigVol() > 0 && effectiveOrigVol() < 90);
+  const useWebAudioOrig = () => Boolean(hasLegacySilentTrack() || wantIosWebAudioBg());
   let dubCompressor = null;
+
+  function isCurrentBgBuffered() {
+    if (!job || !Array.isArray(job.segments_audio) || !job.segments_audio.length) return false;
+    const k = findAudioSegmentIndex(job.segments_audio, getPlayerTime());
+    if (k < 0) return false;
+    const seg = job.segments_audio[k];
+    return seg.bg === false || (bgBuffers.get(seg.i) instanceof AudioBuffer);
+  }
+
+  function setVideoMutedByApp(val) {
+    const next = Boolean(val);
+    if (el.video.muted === next) return;
+    appMutedVideo = true;
+    try { el.video.muted = next; } catch { /* ignore */ }
+    setTimeout(() => { appMutedVideo = false; }, 0);
+  }
 
   function enablePlaybackAudioSession() {
     try {
       if (navigator.audioSession && navigator.audioSession.type !== "playback") {
         navigator.audioSession.type = "playback";
+      }
+    } catch { /* ignore */ }
+  }
+
+  function kickWebAudioHardware(ctx) {
+    if (!ctx || ctx.state === "closed") return;
+    try {
+      if (typeof ctx.createBuffer === "function") {
+        const b = ctx.createBuffer(1, 1, 22050);
+        const s = ctx.createBufferSource();
+        s.buffer = b;
+        s.connect(ctx.destination);
+        s.start(0);
       }
     } catch { /* ignore */ }
   }
@@ -2439,6 +2475,8 @@
       if (ctx !== audioCtx) return;
       updateAudioUnlockBanner();
       if (ctx.state === "running") {
+        interruptedGestureCount = 0;
+        clearTimeout(gestureRecreateTimer);
         audioCtxClockVal = Number(ctx.currentTime) || 0;
         audioCtxClockAt = performance.now();
         applyAudioGains(true);
@@ -2448,22 +2486,43 @@
         }
       } else {
         stopStemNodes();
+        applyAudioGains(true);
       }
     };
   }
 
-  function resumeAudioContext() {
+  function resumeAudioContext(fromGesture = false) {
     enablePlaybackAudioSession();
-    if (!audioCtx) return ensureAudioContext(true);
+    if (!audioCtx) return ensureAudioContext(fromGesture);
     if (audioCtx.state === "closed") {
-      return recreateAudioContext(true);
+      return recreateAudioContext(fromGesture);
     }
-    if (audioCtx.state !== "running" && !audioResumeInFlight) {
-      audioResumeInFlight = true;
-      const targetCtx = audioCtx;
+    if (audioCtx.state === "running") return audioCtx;
+
+    const nowPerf = performance.now();
+    // Tuyệt đối KHÔNG dùng cờ khóa kiểu audioResumeInFlight: trên iOS Safari, resume() gọi ngoài cử chỉ chạm sẽ treo Promise mãi mãi,
+    // khiến các cú chạm thật sau đó bị chặn vĩnh viễn!
+    if (!fromGesture) {
+      if (nowPerf - lastAutoResumeAt < 750) return audioCtx;
+      lastAutoResumeAt = nowPerf;
+    } else {
+      // Nếu iOS kẹt cứng ở trạng thái "interrupted" qua 2 cử chỉ chạm liên tiếp → tái tạo ngay AudioContext mới trong đúng cử chỉ chạm!
+      if (audioCtx.state === "interrupted") {
+        interruptedGestureCount++;
+        if (interruptedGestureCount >= 2) {
+          interruptedGestureCount = 0;
+          return recreateAudioContext(true);
+        }
+      }
+      kickWebAudioHardware(audioCtx);
+    }
+
+    const targetCtx = audioCtx;
+    try {
       targetCtx.resume().then(() => {
-        audioResumeInFlight = false;
         if (targetCtx !== audioCtx) return;
+        interruptedGestureCount = 0;
+        clearTimeout(gestureRecreateTimer);
         audioCtxClockVal = Number(targetCtx.currentTime) || 0;
         audioCtxClockAt = performance.now();
         updateAudioUnlockBanner();
@@ -2473,23 +2532,32 @@
           syncDualAudio(true);
         }
       }).catch(() => {
-        audioResumeInFlight = false;
-        updateAudioUnlockBanner();
+        if (targetCtx === audioCtx) applyAudioGains(true);
       });
+    } catch { /* ignore */ }
+
+    if (fromGesture) {
+      clearTimeout(gestureRecreateTimer);
+      gestureRecreateTimer = setTimeout(() => {
+        if (targetCtx === audioCtx && targetCtx.state !== "running" && job && started && isPlayerPlaying()) {
+          recreateAudioContext(false);
+        }
+      }, 400);
     }
     return audioCtx;
   }
 
   function recreateAudioContext(fromGesture = false) {
     const nowPerf = performance.now();
-    if (nowPerf - lastAudioRecreateAt < 1800) return audioCtx;
+    if (!fromGesture && nowPerf - lastAudioRecreateAt < 1800) return audioCtx;
     lastAudioRecreateAt = nowPerf;
+    clearTimeout(gestureRecreateTimer);
+    interruptedGestureCount = 0;
     enablePlaybackAudioSession();
     stopStemNodes();
     const old = audioCtx;
     audioCtx = null;
     origGain = null; origSpeechGain = null; dubGain = null; masterScale = null; dubCompressor = null;
-    audioResumeInFlight = false;
     if (old) {
       try { old.onstatechange = null; } catch { /* ignore */ }
       try { if (old.state !== "closed") old.close().catch(() => {}); } catch { /* ignore */ }
@@ -2505,7 +2573,7 @@
     }
     applyAudioGains(true);
     if (fromGesture || isPlayerPlaying()) {
-      resumeAudioContext();
+      resumeAudioContext(fromGesture);
       if (audioCtx && audioCtx.state === "running" && job && started && isPlayerPlaying()) {
         prefetchAudioStems();
         syncDualAudio(true);
@@ -2530,7 +2598,7 @@
     }
     mediaTapReady = false;
     if (fromGesture && audioCtx && isAudioCtxInactive(audioCtx)) {
-      resumeAudioContext();
+      resumeAudioContext(true);
     }
     applyAudioGains();
     updateAudioUnlockBanner();
@@ -2546,12 +2614,20 @@
     const sGain = origPerceptualGain(speechPct);
     const dGain = dubPerceptualGain(dubPct);
 
+    const embedded = hasEmbeddedBg();
+    const iosSoftBg = Boolean(
+      embedded && IS_IOS && !userNativeMuted && !origMuted && origPct > 0 && origPct < 90
+      && audioCtx && audioCtx.state === "running" && isCurrentBgBuffered()
+    );
+    const webAudioBgGain = embedded ? (iosSoftBg ? oGain : 0) : oGain;
+
     if (audioCtx && origGain && origSpeechGain && dubGain && masterScale) {
-      setGainSmooth(origGain.gain, oGain, immediate);
+      setGainSmooth(origGain.gain, webAudioBgGain, immediate);
       setGainSmooth(origSpeechGain.gain, sGain, immediate);
       setGainSmooth(dubGain.gain, dGain, immediate);
-      // Nếu backend dùng silent_video_track thì nút loa gốc trên trình phát sẽ điều khiển masterScale mượt mà
-      const master = (useWebAudioOrig() && el.video.muted) ? 0 : 1;
+      const master = hasLegacySilentTrack()
+        ? (el.video.muted ? 0 : 1)
+        : (userNativeMuted ? 0 : 1);
       setGainSmooth(masterScale.gain, master, immediate);
     }
     if (isYtMode() && ytPlayer && ytReady) {
@@ -2564,13 +2640,24 @@
           ytPlayer.setVolume(Math.max(1, ytVol));
         }
       } catch { /* ignore */ }
-    } else if (useWebAudioOrig()) {
-      // Luồng video đã là âm tĩnh sẵn → KHÔNG BAO GIỜ tự tắt loa <video> để icon loa trên iPhone luôn BẬT!
+    } else if (embedded) {
+      // Luồng HLS seg_*.ts đã mang sẵn âm thanh nền gốc (bg) phát phần cứng:
+      // - Desktop/Android: chỉnh mượt el.video.volume từ 0–100%.
+      // - iPhone: mặc định 100% (hoặc bất cứ khi nào WebAudio chưa chạy) luôn MỞ LOA <video> để 100% không bao giờ mất tiếng gốc!
+      try {
+        if (!IS_IOS) {
+          el.video.volume = Math.max(0, Math.min(1, oGain));
+          setVideoMutedByApp(Boolean(userNativeMuted || origMuted || origPct <= 0));
+        } else {
+          setVideoMutedByApp(Boolean(userNativeMuted || origMuted || origPct <= 0 || iosSoftBg));
+        }
+      } catch { /* iOS read-only volume */ }
+    } else if (hasLegacySilentTrack()) {
+      // Phiên backend cũ dùng silent_video_track → giữ loa <video> mở
     } else {
-      // Backend chưa dùng silent_video_track: chỉ tắt tiếng <video> khi người dùng thực sự tắt/kéo Âm thanh gốc về 0%
       try {
         if (!IS_IOS) el.video.volume = Math.max(0, Math.min(1, oGain));
-        el.video.muted = Boolean(origMuted || origPct <= 0);
+        setVideoMutedByApp(Boolean(userNativeMuted || origMuted || origPct <= 0));
       } catch { /* iOS read-only */ }
     }
   }
@@ -2598,9 +2685,13 @@
     ensureAudioContext(true);
     jobOrigOverride = null;
     settings.orig_vol = Math.max(0, Math.min(100, Number(val)));
-    if (settings.orig_vol > 0) origMuted = false;
+    if (settings.orig_vol > 0) {
+      origMuted = false;
+      userNativeMuted = false;
+    }
     save();
     renderVolumeUi();
+    prefetchAudioStems();
     syncDualAudio(false);
   }
 
@@ -2645,36 +2736,58 @@
     } else {
       origMuted = !origMuted;
     }
+    if (!origMuted) userNativeMuted = false;
     save();
     renderVolumeUi();
+    prefetchAudioStems();
+    syncDualAudio(false);
   });
 
-  el.audioUnlockBtn.addEventListener("click", () => {
+  el.audioUnlockBtn?.addEventListener("click", () => {
     ensureAudioContext(true);
-    if (audioCtx && audioCtx.state !== "running") resumeAudioContext();
-    el.video.muted = false;
+    resumeAudioContext(true);
+    userNativeMuted = false;
+    setVideoMutedByApp(false);
     applyAudioGains(true);
     updateAudioUnlockBanner();
     syncDualAudio(true);
   });
 
-  // Tôn trọng thao tác bấm bật/tắt loa của người dùng trong trình phát (tuyệt đối không tự bật lại tắt tiếng!)
+  // Tôn trọng thao tác bấm bật/tắt loa của người dùng trong trình phát (bỏ qua các lần app tự tắt/bật loa cho WebAudio)
   el.video.addEventListener("volumechange", () => {
-    if (useWebAudioOrig() && audioCtx && masterScale) {
-      setGainSmooth(masterScale.gain, el.video.muted ? 0 : 1, true);
+    if (appMutedVideo) return;
+    if (hasLegacySilentTrack()) {
+      if (audioCtx && masterScale) {
+        setGainSmooth(masterScale.gain, el.video.muted ? 0 : 1, true);
+      }
+    } else if (hasEmbeddedBg()) {
+      const origPct = origMuted ? 0 : effectiveOrigVol();
+      const expectingAppMute = Boolean(origMuted || origPct <= 0 || (IS_IOS && wantIosWebAudioBg() && audioCtx && audioCtx.state === "running" && isCurrentBgBuffered()));
+      if (!expectingAppMute) {
+        userNativeMuted = Boolean(el.video.muted);
+        if (audioCtx && masterScale) {
+          setGainSmooth(masterScale.gain, userNativeMuted ? 0 : 1, true);
+        }
+      }
     }
   });
 
   const unlockOnGesture = () => {
     enablePlaybackAudioSession();
     if (audioCtx && audioCtx.state !== "running") {
-      resumeAudioContext();
+      resumeAudioContext(true);
     }
   };
   window.addEventListener("pointerdown", unlockOnGesture, { passive: true });
   window.addEventListener("touchstart", unlockOnGesture, { passive: true });
+  window.addEventListener("touchend", unlockOnGesture, { passive: true });
   window.addEventListener("click", unlockOnGesture, { passive: true });
   window.addEventListener("keydown", unlockOnGesture, { passive: true });
+  if (el.player) {
+    el.player.addEventListener("touchstart", unlockOnGesture, { capture: true, passive: true });
+    el.player.addEventListener("touchend", unlockOnGesture, { capture: true, passive: true });
+    el.player.addEventListener("click", unlockOnGesture, { capture: true, passive: true });
+  }
 
   function closeFsMixer() {
     el.fsMixerPop.hidden = true;
@@ -4007,7 +4120,7 @@
 
     if (snap.url && !isUploadUrl(snap.url) && (force || autoResumeAttempts < 2)) {
       autoResumeAttempts++;
-      const startAt = origTime > 5 ? Math.max(0, origTime - 3) : 0;
+      const startAt = computeSafeResumeStartAt(origTime);
       serverSessionLost = false;
       job = null;
       recoveryItem = snap;
@@ -4016,7 +4129,9 @@
         origTime > 2
           ? `Đang nối tiếp đúng đoạn ${fmt(origTime)}…`
           : "Máy chủ vừa khởi động lại — đang tự dịch tiếp…",
-        "Không dịch lại từ đầu — hệ thống đang dịch tiếp từ đúng đoạn bạn đang xem."
+        startAt > 0
+          ? "Hệ thống đang dịch tiếp từ đúng đoạn bạn xem (có nút «Xem lại từ đầu» ngay dưới video)."
+          : "Giữ nguyên đoạn đầu video và tự tua lại đúng vị trí bạn đang xem."
       );
       createJob(snap.url, {
         resumeTime: origTime,
@@ -4321,7 +4436,14 @@
   }
 
   function syncStopResumeBtn() {
-    if (!job) return;
+    if (!job) {
+      if (el.restartStartBtn) el.restartStartBtn.hidden = true;
+      return;
+    }
+    if (el.restartStartBtn) {
+      const canRestartStart = Boolean(!isYtMode() && getJobTimeOffset(job) > 2 && job.url && !isUploadUrl(job.url));
+      el.restartStartBtn.hidden = !canRestartStart;
+    }
     const st = job.status;
     if (st === "done") {
       el.stop.disabled = true;
@@ -4364,7 +4486,7 @@
   }
 
   function wantOrigSpeechStem() {
-    if (!useWebAudioOrig() || isYtMode()) return false;
+    if (!hasSeparatedStems() || isYtMode()) return false;
     const voiceOff = Boolean(job && job.options && job.options.voice === "off");
     return voiceOff || (!origSpeechMuted && effectiveOrigSpeechVol() > 0);
   }
@@ -4423,27 +4545,35 @@
           syncDualAudio(false);
         } else {
           map.set(segIdx, buf);
+          if (!isSpeech) applyAudioGains(true);
           syncDualAudio(false);
         }
       })
       .catch((err) => {
         loadingStems.delete(stemKey);
         if (!job || job.id !== jobId) return;
-        // Nếu file âm thanh nền gốc bg_*.mp3 trả về 404 thực từ backend (ví dụ phiên đã dịch xong/để lâu và Render vừa nghỉ xoá ổ đĩa tạm):
-        // tự đánh dấu mất phiên server & khôi phục ngay đúng mốc đang xem để KHÔNG BAO GIỜ phát video không tiếng!
-        if (!isVoice && !isSpeech && err && err.realBackend404 && useWebAudioOrig()) {
-          const segs = job.segments_audio || [];
-          const curK = findAudioSegmentIndex(segs, getPlayerTime());
-          const curSegIdx = curK >= 0 ? segs[curK].i : -1;
-          serverSessionLost = true;
-          persistActiveJob(false);
-          if (job.status !== "done") {
-            job.status = "stopped";
-            syncStopResumeBtn();
-          }
-          if (segIdx === curSegIdx && !(bgBuffers.get(curSegIdx) instanceof AudioBuffer)) {
-            resumeLostServerSession(null, { force: false });
-          }
+        // Chỉ xử lý khôi phục phiên khi kết nối backend cũ silent_video_track (không có tiếng nền trong seg_*.ts)
+        // và xác nhận chính xác phiên job đã thực sự biến mất trên máy chủ (tránh cắt nhầm đoạn đầu video!)
+        if (!isVoice && !isSpeech && err && err.realBackend404 && hasLegacySilentTrack()) {
+          fetch(api(`/api/jobs/${jobId}?since=${cues.length}`), { cache: "no-store" })
+            .then((jr) => {
+              if (!job || job.id !== jobId) return;
+              if (jr.status === 404 && isRealBackend404(jr)) {
+                const segs = job.segments_audio || [];
+                const curK = findAudioSegmentIndex(segs, getPlayerTime());
+                const curSegIdx = curK >= 0 ? segs[curK].i : -1;
+                serverSessionLost = true;
+                persistActiveJob(false);
+                if (job.status !== "done") {
+                  job.status = "stopped";
+                  syncStopResumeBtn();
+                }
+                if (segIdx === curSegIdx && !(bgBuffers.get(curSegIdx) instanceof AudioBuffer)) {
+                  resumeLostServerSession(null, { force: false });
+                }
+              }
+            })
+            .catch(() => {});
           return;
         }
         if (attempt < 2) {
@@ -4544,7 +4674,9 @@
     }
     if (!audioCtx || audioCtx.state !== "running") {
       stopStemNodes();
-      if (audioCtx && isAudioCtxInactive(audioCtx)) resumeAudioContext();
+      // Đảm bảo mở loa <video> gốc ngay lập tức khi WebAudio chưa chạy để tuyệt đối không mất âm thanh nền gốc!
+      applyAudioGains(true);
+      if (audioCtx && isAudioCtxInactive(audioCtx)) resumeAudioContext(false);
       return;
     }
 
@@ -4624,8 +4756,13 @@
       }
     }
 
-    // --- Kênh 2: Âm thanh nền + hiệu ứng + nhạc hát gốc nguyên bản (bg_*.mp3 -> origGain) ---
-    if (useWebAudioOrig() && segMeta.bg !== false) {
+    // --- Kênh 2: Âm thanh nền + hiệu ứng + nhạc hát gốc nguyên bản (bg_*.mp3 -> origGain, chỉ chạy khi cần WebAudio) ---
+    if (!useWebAudioOrig() || segMeta.bg === false) {
+      if (activeBgNode) {
+        stopBgNode();
+        applyAudioGains(true);
+      }
+    } else {
       const expectedBgT = activeBgVideoAnchor + (audioCtx.currentTime - activeBgCtxStart) * rate;
       const bgDrifted = activeBgNode && Math.abs(expectedBgT - t) > 0.25 && (nowPerf - lastDriftResyncAt > 1500);
       const needBgRestart = force || !activeBgNode || activeBgSeg !== segMeta.i || bgDrifted;
@@ -4645,6 +4782,7 @@
             activeBgSeg = segMeta.i;
             activeBgCtxStart = audioCtx.currentTime;
             activeBgVideoAnchor = t;
+            applyAudioGains(true);
             bSrc.onended = () => {
               if (activeBgNode === bSrc) {
                 activeBgNode = null;
@@ -4659,7 +4797,8 @@
             fetchStemBuffer(job.id, "bg", segMeta.i, bgBuffers, 1);
           }
         } else if (!bBuf) {
-          if (serverSessionLost) {
+          if (hasEmbeddedBg()) applyAudioGains(true);
+          if (serverSessionLost && hasLegacySilentTrack()) {
             resumeLostServerSession(null, { force: false });
             return;
           }
@@ -4668,8 +4807,8 @@
       }
     }
 
-    // --- Kênh 3: Giọng nói gốc đã tách riêng (speech_*.mp3 -> origSpeechGain, mặc định 0%, tăng/giảm độc lập) ---
-    if (!useWebAudioOrig() || !segMeta.speech) {
+    // --- Kênh 3: Giọng nói gốc đã tách riêng (speech_*.mp3 -> origSpeechGain, tăng/giảm độc lập) ---
+    if (!hasSeparatedStems() || !segMeta.speech) {
       stopSpeechNode();
     } else if (wantOrigSpeechStem()) {
       const expectedSpT = activeSpeechVideoAnchor + (audioCtx.currentTime - activeSpeechCtxStart) * rate;
@@ -5044,8 +5183,11 @@
     setBufferWait(false);
     hideStatus();
     ensureAudioContext(true);
-    resumeAudioContext();
-    if (!origMuted) el.video.muted = false;
+    resumeAudioContext(true);
+    if (!origMuted) {
+      userNativeMuted = false;
+      setVideoMutedByApp(false);
+    }
     if (usingNativeHls && job && !el.video.src) {
       el.video.src = api(job.playlist);
       el.video.load();
@@ -5071,7 +5213,7 @@
         const resumeAt = Math.max(0, Number(src.last_time || 0));
         createJob(src.url, {
           resumeTime: resumeAt,
-          startAt: resumeAt > 5 ? Math.max(0, resumeAt - 3) : 0,
+          startAt: computeSafeResumeStartAt(resumeAt),
           startPaused: Boolean(src.was_paused || resumeAt > 2),
           savedOptions: src.options,
           title: src.title,
@@ -5093,7 +5235,7 @@
       const resumeAt = Math.max(0, Number(src.last_time || getEffectiveOriginalTime() || 0));
       createJob(src.url, {
         resumeTime: resumeAt,
-        startAt: resumeAt > 5 ? Math.max(0, resumeAt - 3) : 0,
+        startAt: computeSafeResumeStartAt(resumeAt),
         startPaused: Boolean(src.was_paused || pendingResumePaused),
         savedOptions: src.options,
       });
@@ -5110,10 +5252,10 @@
   el.video.addEventListener("canplay", _retryPendingSeek);
   el.video.addEventListener("durationchange", _retryPendingSeek);
 
-  // Bắt ngay thao tác bấm Play trên trình phát gốc (đặc biệt sau khi để lâu quay lại trên iPhone/Safari) để đánh thức AudioContext ngay trong cử chỉ chạm!
+  // Bắt ngay thao tác bấm Play trên trình phát gốc (đặc biệt sau khi để lâu quay lại trên iPhone/Safari)
   el.video.addEventListener("play", () => {
-    ensureAudioContext(true);
-    resumeAudioContext();
+    ensureAudioContext(false);
+    resumeAudioContext(false);
     applyAudioGains(true);
     prefetchAudioStems();
   });
@@ -5138,7 +5280,7 @@
     setBufferWait(false);
     syncWatchingClass();
     ensureAudioContext(false);
-    resumeAudioContext();
+    resumeAudioContext(false);
     applyAudioGains(true);
     prefetchAudioStems();
     syncDualAudio(true);
@@ -5356,9 +5498,11 @@
     document.body.classList.remove("watching-playing");
     el.player.classList.remove("is-paused");
     scheduleAudioSuspend(1500);
-    el.audioUnlockBtn.hidden = true;
+    if (el.audioUnlockBtn) el.audioUnlockBtn.hidden = true;
+    if (el.restartStartBtn) el.restartStartBtn.hidden = true;
     if (hls) { hls.destroy(); hls = null; }
-    el.video.muted = false;
+    userNativeMuted = false;
+    setVideoMutedByApp(false);
     usingNativeHls = false;
     exitPseudoFs();
     closeFsMixer();
@@ -5400,6 +5544,28 @@
   el.brand.addEventListener("click", (e) => {
     if (!el.watch.hidden) { e.preventDefault(); goHome(); }
   });
+  el.restartStartBtn?.addEventListener("click", async () => {
+    const src = job || recoveryItem || loadActiveJobSnapshot();
+    if (!src || !src.url || isUploadUrl(src.url)) return;
+    ensureAudioContext(true);
+    resumeAudioContext(true);
+    const oldId = job && job.id;
+    if (oldId && ["resolving", "processing", "paused"].includes(job.status)) {
+      fetch(api(`/api/jobs/${oldId}/stop`), { method: "POST" }).catch(() => {});
+    }
+    autoResumeAttempts = 0;
+    serverSessionLost = false;
+    await createJob(src.url, {
+      resumeTime: 0,
+      startAt: 0,
+      startPaused: false,
+      savedOptions: src.options || null,
+      title: src.info?.title || src.title,
+      title_tr: src.info?.title_tr || src.title_tr,
+      thumbnail: src.info?.thumbnail || src.thumbnail,
+      extractor: src.info?.extractor || src.extractor,
+    });
+  });
   el.stop.addEventListener("click", async () => {
     ensureAudioContext(true);
     if (!job) {
@@ -5413,7 +5579,7 @@
         el.stop.disabled = true; el.stop.textContent = "Đang tiếp tục…";
         await createJob(targetUrl, {
           resumeTime: seekTo,
-          startAt: seekTo > 5 ? Math.max(0, seekTo - 3) : 0,
+          startAt: computeSafeResumeStartAt(seekTo),
           startPaused: Boolean(recoveryItem.was_paused || seekTo > 2),
           savedOptions: recoveryItem.options,
           title: recoveryItem.title,
@@ -5487,7 +5653,7 @@
       const resumeAt = getEffectiveOriginalTime();
       await createJob(resumeUrl, {
         resumeTime: resumeAt,
-        startAt: resumeAt > 5 ? Math.max(0, resumeAt - 3) : 0,
+        startAt: computeSafeResumeStartAt(resumeAt),
         startPaused: !isPlayerPlaying(),
         savedOptions: job.options,
       });
@@ -6303,7 +6469,7 @@
                 && autoResumeAttempts < 2
               ) {
                 autoResumeAttempts++;
-                const startAt = resumeTime > 5 ? Math.max(0, resumeTime - 3) : 0;
+                const startAt = computeSafeResumeStartAt(resumeTime);
                 await createJob(d.url || fallback.url, {
                   resumeTime,
                   startAt,
@@ -6351,7 +6517,7 @@
           }
           if (autoResumeAttempts < 2) {
             autoResumeAttempts++;
-            const startAt = resumeTime > 5 ? Math.max(0, resumeTime - 3) : 0;
+            const startAt = computeSafeResumeStartAt(resumeTime);
             await createJob(fallback.url, {
               resumeTime,
               startAt,
@@ -6378,7 +6544,7 @@
         }
         if (autoResumeAttempts < 2) {
           autoResumeAttempts++;
-          const startAt = resumeTime > 5 ? Math.max(0, resumeTime - 3) : 0;
+          const startAt = computeSafeResumeStartAt(resumeTime);
           await createJob(fallback.url, {
             resumeTime,
             startAt,
@@ -6455,7 +6621,7 @@
     if (job && started) {
       applyAudioGains(true);
       if (isPlayerPlaying()) {
-        resumeAudioContext();
+        resumeAudioContext(false);
         prefetchAudioStems();
         syncDualAudio(true);
       }
@@ -6476,9 +6642,8 @@
           clearTimeout(pollTimer);
           poll();
         }
-      } else if (job && started && useWebAudioOrig() && !serverSessionLost && ["done", "stopped"].includes(job.status) && awayMs > 20000) {
-        // Khi video đã dịch xong (poll không chạy) và người dùng rời trang lâu (>20s):
-        // kiểm tra nhẹ xem Render có vừa nghỉ làm mất file bg_*.mp3 hay không để khôi phục đúng mốc (không bao giờ mất tiếng gốc!)
+      } else if (job && started && hasLegacySilentTrack() && !serverSessionLost && ["done", "stopped"].includes(job.status) && awayMs > 20000) {
+        // Khi kết nối phiên cũ silent_video_track đã dịch xong và rời trang lâu (>20s): kiểm tra file bg_*.mp3 còn sống trên server hay không
         const checkId = job.id;
         try {
           const r = await fetch(api(`/api/jobs/${checkId}?since=${cues.length}`), { cache: "no-store" });

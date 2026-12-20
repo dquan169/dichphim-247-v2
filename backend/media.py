@@ -919,17 +919,31 @@ async def stream_start_times(path: Path) -> tuple[float, float | None]:
 
 
 async def mux(raw_ts: Path, pcm: np.ndarray, out_ts: Path, start: float | None = None) -> float:
-    """Giữ nguyên hình (copy), ghép kênh âm thanh nền/gốc; giữ timestamp liên tục cho HLS."""
+    """Giữ nguyên hình (-c:v copy), ghép trực tiếp kênh âm thanh nền gốc (64k stereo AAC) vào MPEG-TS
+    để iOS/Android/Desktop luôn phát tiếng gốc trực tiếp bằng bộ giải mã phần cứng (không phụ thuộc WebAudio
+    hay bị tắt bởi công tắc im lặng iPhone), tuần tự qua get_cpu_sem() + s16le tiết kiệm 50% RAM ống dẫn."""
     if start is None:
         start = await video_start_time(raw_ts)
-    await run([
-        "ffmpeg", "-v", "error", "-y", "-copyts",
-        "-i", str(raw_ts),
-        "-f", "f32le", "-ar", str(SR), "-ac", "2", "-itsoffset", f"{start:.6f}", "-i", "pipe:0",
-        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-        "-c:a", "aac", "-b:a", "96k",
-        "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", str(out_ts),
-    ], input=pcm.astype(np.float32).tobytes())
+    if pcm.ndim == 1:
+        pcm2 = np.stack([pcm, pcm], axis=1)
+    elif pcm.shape[1] == 1:
+        pcm2 = np.repeat(pcm, 2, axis=1)
+    else:
+        pcm2 = pcm[:, :2]
+    pcm_i16 = (np.clip(pcm2, -1.0, 1.0) * 32767.0).astype(np.int16, copy=False)
+    raw_bytes = pcm_i16.tobytes()
+    del pcm_i16
+    async with get_cpu_sem():
+        await run([
+            "ffmpeg", "-v", "error", "-y", "-copyts",
+            "-probesize", "1000000", "-analyzeduration", "1000000",
+            "-i", str(raw_ts),
+            "-f", "s16le", "-ar", str(SR), "-ac", "2", "-itsoffset", f"{start:.6f}", "-i", "pipe:0",
+            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+            "-c:a", "aac", "-b:a", "64k", "-ac", "2", "-ar", str(SR), "-shortest",
+            "-threads", "1",
+            "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", str(out_ts),
+        ], input=raw_bytes)
     return start
 
 
