@@ -1072,6 +1072,10 @@ def _job(job_id: str) -> Job:
     if not job:
         raise HTTPException(404, "Không tìm thấy phiên dịch")
     job.last_access = time.time()
+    try:
+        os.utime(config.DATA_DIR / job.id, None)
+    except OSError:
+        pass
     return job
 
 
@@ -1159,6 +1163,10 @@ async def media_file(job_id: str, name: str):
     path = config.DATA_DIR / job_id / "out" / name
     if not path.exists():
         raise HTTPException(404)
+    try:
+        os.utime(path.parent.parent, None)
+    except OSError:
+        pass
     if name.endswith(".m3u8"):
         return FileResponse(path, media_type="application/vnd.apple.mpegurl",
                             headers={"Cache-Control": "no-store"})

@@ -1219,9 +1219,12 @@
   const speechBuffers = new Map();      // segIdx -> AudioBuffer (giọng nói gốc đã tách riêng)
   const loadingStems = new Set();       // tập các stemKey đang tải
   let activeVoiceNode = null, activeVoiceSeg = -1, activeVoiceKey = "", activeVoiceCtxStart = 0, activeVoiceVideoAnchor = 0;
-  let activeBgNode = null, activeBgSeg = -1;
-  let activeSpeechNode = null, activeSpeechSeg = -1;
+  let activeBgNode = null, activeBgSeg = -1, activeBgCtxStart = 0, activeBgVideoAnchor = 0;
+  let activeSpeechNode = null, activeSpeechSeg = -1, activeSpeechCtxStart = 0, activeSpeechVideoAnchor = 0;
   let lastDriftResyncAt = 0;
+  let hiddenSinceAt = 0, lastAwayMs = 0;
+  let audioCtxClockVal = 0, audioCtxClockAt = 0, lastAudioRecreateAt = 0;
+  let audioResumeInFlight = false;
 
   let previewAudio = null, previewBtnActive = null;
 
@@ -1254,6 +1257,26 @@
     return end;
   }
 
+  function getPlayableBgAhead() {
+    if (!job || !useWebAudioOrig()) return 999;
+    const segs = job.segments_audio || [];
+    const t = getPlayerTime();
+    const k0 = findAudioSegmentIndex(segs, t);
+    if (k0 < 0) return 0;
+    let endT = t;
+    for (let k = k0; k < segs.length; k++) {
+      const s = segs[k];
+      if (s.bg === false) {
+        endT = Math.max(endT, Number(s.start || 0) + Number(s.dur || 0));
+        continue;
+      }
+      const bBuf = bgBuffers.get(s.i);
+      if (!(bBuf instanceof AudioBuffer)) break;
+      endT = Math.max(endT, Number(s.start || 0) + Math.min(Number(s.dur || bBuf.duration), bBuf.duration));
+    }
+    return Math.max(0, endT - t);
+  }
+
   function getBufferedAhead() {
     if (isYtMode()) return 999;
     const t = getPlayerTime();
@@ -1270,11 +1293,14 @@
         }
       }
     } catch { /* ignore */ }
-    if (hasRanges) return Math.max(0, bestAhead);
-    if (el.video.readyState >= 2 && job) {
-      return Math.max(0, Number(job.published_duration || 0) - t);
+    let vidAhead = hasRanges
+      ? Math.max(0, bestAhead)
+      : (el.video.readyState >= 2 && job ? Math.max(0, Number(job.published_duration || 0) - t) : 0);
+    // Nếu đang dùng âm thanh nền WebAudio (video tĩnh) và phiên server đã mất, không cho phát vượt quá phần bg_*.mp3 thực có trong RAM!
+    if (serverSessionLost && useWebAudioOrig()) {
+      vidAhead = Math.min(vidAhead, getPlayableBgAhead());
     }
-    return 0;
+    return Math.max(0, vidAhead);
   }
 
   function getEffectivePlayerTime() {
@@ -2323,11 +2349,15 @@
     applyAudioGains();
   }
 
+  function isAudioCtxInactive(ctx = audioCtx) {
+    return Boolean(ctx && ctx.state !== "running" && ctx.state !== "closed");
+  }
+
   function updateAudioUnlockBanner() {
+    const needWebAudio = Boolean(useWebAudioOrig() || (job && job.options && job.options.voice !== "off"));
     const needUnlock = Boolean(
       job && job.dual_audio && started && isPlayerPlaying() &&
-      audioCtx && audioCtx.state === "suspended" &&
-      job.options && job.options.voice !== "off"
+      needWebAudio && audioCtx && audioCtx.state !== "running"
     );
     el.audioUnlockBtn.hidden = !needUnlock;
   }
@@ -2360,15 +2390,20 @@
     return Math.pow(p / 100, 1.35) * 1.85;
   }
 
-  function setGainSmooth(param, target) {
+  function setGainSmooth(param, target, immediate = false) {
     if (!audioCtx || !param) return;
     const val = Number.isFinite(target) ? Math.max(0, target) : 0;
     if (audioCtx.state === "running") {
       const now = audioCtx.currentTime;
       try {
         param.cancelScheduledValues(now);
-        param.setValueAtTime(param.value, now);
-        param.linearRampToValueAtTime(val, now + 0.02);
+        if (immediate) {
+          param.setValueAtTime(val, now);
+          param.value = val;
+        } else {
+          param.setValueAtTime(param.value, now);
+          param.linearRampToValueAtTime(val, now + 0.02);
+        }
       } catch {
         param.value = val;
       }
@@ -2377,47 +2412,132 @@
     }
   }
 
+  function buildAudioGraph(ctx) {
+    origGain = ctx.createGain();
+    origSpeechGain = ctx.createGain();
+    dubGain = ctx.createGain();
+    masterScale = ctx.createGain();
+    origGain.connect(masterScale);
+    origSpeechGain.connect(masterScale);
+    if (typeof ctx.createDynamicsCompressor === "function") {
+      dubCompressor = ctx.createDynamicsCompressor();
+      dubCompressor.threshold.value = -2;
+      dubCompressor.knee.value = 6;
+      dubCompressor.ratio.value = 4;
+      dubCompressor.attack.value = 0.002;
+      dubCompressor.release.value = 0.08;
+      dubGain.connect(dubCompressor);
+      dubCompressor.connect(masterScale);
+    } else {
+      dubCompressor = null;
+      dubGain.connect(masterScale);
+    }
+    masterScale.connect(ctx.destination);
+    audioCtxClockVal = Number(ctx.currentTime) || 0;
+    audioCtxClockAt = performance.now();
+    ctx.onstatechange = () => {
+      if (ctx !== audioCtx) return;
+      updateAudioUnlockBanner();
+      if (ctx.state === "running") {
+        audioCtxClockVal = Number(ctx.currentTime) || 0;
+        audioCtxClockAt = performance.now();
+        applyAudioGains(true);
+        if (job && started && isPlayerPlaying()) {
+          prefetchAudioStems();
+          syncDualAudio(true);
+        }
+      } else {
+        stopStemNodes();
+      }
+    };
+  }
+
+  function resumeAudioContext() {
+    enablePlaybackAudioSession();
+    if (!audioCtx) return ensureAudioContext(true);
+    if (audioCtx.state === "closed") {
+      return recreateAudioContext(true);
+    }
+    if (audioCtx.state !== "running" && !audioResumeInFlight) {
+      audioResumeInFlight = true;
+      const targetCtx = audioCtx;
+      targetCtx.resume().then(() => {
+        audioResumeInFlight = false;
+        if (targetCtx !== audioCtx) return;
+        audioCtxClockVal = Number(targetCtx.currentTime) || 0;
+        audioCtxClockAt = performance.now();
+        updateAudioUnlockBanner();
+        applyAudioGains(true);
+        if (job && started && isPlayerPlaying()) {
+          prefetchAudioStems();
+          syncDualAudio(true);
+        }
+      }).catch(() => {
+        audioResumeInFlight = false;
+        updateAudioUnlockBanner();
+      });
+    }
+    return audioCtx;
+  }
+
+  function recreateAudioContext(fromGesture = false) {
+    const nowPerf = performance.now();
+    if (nowPerf - lastAudioRecreateAt < 1800) return audioCtx;
+    lastAudioRecreateAt = nowPerf;
+    enablePlaybackAudioSession();
+    stopStemNodes();
+    const old = audioCtx;
+    audioCtx = null;
+    origGain = null; origSpeechGain = null; dubGain = null; masterScale = null; dubCompressor = null;
+    audioResumeInFlight = false;
+    if (old) {
+      try { old.onstatechange = null; } catch { /* ignore */ }
+      try { if (old.state !== "closed") old.close().catch(() => {}); } catch { /* ignore */ }
+    }
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    try {
+      audioCtx = new Ctx();
+      buildAudioGraph(audioCtx);
+    } catch {
+      audioCtx = null;
+      return null;
+    }
+    applyAudioGains(true);
+    if (fromGesture || isPlayerPlaying()) {
+      resumeAudioContext();
+      if (audioCtx && audioCtx.state === "running" && job && started && isPlayerPlaying()) {
+        prefetchAudioStems();
+        syncDualAudio(true);
+      }
+    }
+    updateAudioUnlockBanner();
+    return audioCtx;
+  }
+
   function ensureAudioContext(fromGesture = false) {
     enablePlaybackAudioSession();
     const Ctx = window.AudioContext || window.webkitAudioContext;
     if (!Ctx) return null;
-    if (!audioCtx) {
+    if (!audioCtx || audioCtx.state === "closed") {
       try {
         audioCtx = new Ctx();
-        origGain = audioCtx.createGain();
-        origSpeechGain = audioCtx.createGain();
-        dubGain = audioCtx.createGain();
-        masterScale = audioCtx.createGain();
-        origGain.connect(masterScale);
-        origSpeechGain.connect(masterScale);
-        if (typeof audioCtx.createDynamicsCompressor === "function") {
-          dubCompressor = audioCtx.createDynamicsCompressor();
-          dubCompressor.threshold.value = -2;
-          dubCompressor.knee.value = 6;
-          dubCompressor.ratio.value = 4;
-          dubCompressor.attack.value = 0.002;
-          dubCompressor.release.value = 0.08;
-          dubGain.connect(dubCompressor);
-          dubCompressor.connect(masterScale);
-        } else {
-          dubGain.connect(masterScale);
-        }
-        masterScale.connect(audioCtx.destination);
+        buildAudioGraph(audioCtx);
       } catch {
         audioCtx = null;
         return null;
       }
     }
     mediaTapReady = false;
-    if (fromGesture && audioCtx && audioCtx.state === "suspended") {
-      audioCtx.resume().then(() => { updateAudioUnlockBanner(); applyAudioGains(); syncDualAudio(true); }).catch(() => {});
+    if (fromGesture && audioCtx && isAudioCtxInactive(audioCtx)) {
+      resumeAudioContext();
     }
     applyAudioGains();
     updateAudioUnlockBanner();
     return audioCtx;
   }
 
-  function applyAudioGains() {
+  function applyAudioGains(immediate = false) {
     const voiceOff = Boolean(job && job.options && job.options.voice === "off");
     const origPct = origMuted ? 0 : effectiveOrigVol();
     const speechPct = (origSpeechMuted && !voiceOff) ? 0 : effectiveOrigSpeechVol();
@@ -2427,12 +2547,12 @@
     const dGain = dubPerceptualGain(dubPct);
 
     if (audioCtx && origGain && origSpeechGain && dubGain && masterScale) {
-      setGainSmooth(origGain.gain, oGain);
-      setGainSmooth(origSpeechGain.gain, sGain);
-      setGainSmooth(dubGain.gain, dGain);
+      setGainSmooth(origGain.gain, oGain, immediate);
+      setGainSmooth(origSpeechGain.gain, sGain, immediate);
+      setGainSmooth(dubGain.gain, dGain, immediate);
       // Nếu backend dùng silent_video_track thì nút loa gốc trên trình phát sẽ điều khiển masterScale mượt mà
       const master = (useWebAudioOrig() && el.video.muted) ? 0 : 1;
-      setGainSmooth(masterScale.gain, master);
+      setGainSmooth(masterScale.gain, master, immediate);
     }
     if (isYtMode() && ytPlayer && ytReady) {
       try {
@@ -2531,7 +2651,9 @@
 
   el.audioUnlockBtn.addEventListener("click", () => {
     ensureAudioContext(true);
+    if (audioCtx && audioCtx.state !== "running") resumeAudioContext();
     el.video.muted = false;
+    applyAudioGains(true);
     updateAudioUnlockBanner();
     syncDualAudio(true);
   });
@@ -2539,14 +2661,14 @@
   // Tôn trọng thao tác bấm bật/tắt loa của người dùng trong trình phát (tuyệt đối không tự bật lại tắt tiếng!)
   el.video.addEventListener("volumechange", () => {
     if (useWebAudioOrig() && audioCtx && masterScale) {
-      setGainSmooth(masterScale.gain, el.video.muted ? 0 : 1);
+      setGainSmooth(masterScale.gain, el.video.muted ? 0 : 1, true);
     }
   });
 
   const unlockOnGesture = () => {
     enablePlaybackAudioSession();
-    if (audioCtx && audioCtx.state === "suspended") {
-      audioCtx.resume().then(() => { updateAudioUnlockBanner(); applyAudioGains(); syncDualAudio(true); }).catch(() => {});
+    if (audioCtx && audioCtx.state !== "running") {
+      resumeAudioContext();
     }
   };
   window.addEventListener("pointerdown", unlockOnGesture, { passive: true });
@@ -3943,9 +4065,11 @@
             hadTransientErr = true;
           } else {
             consecutiveReal404 = 0;
-            // Nếu người dùng ĐANG XEM phần video đã nạp sẵn trong bộ đệm trình duyệt (>2.5s đệm):
-            // KHÔNG ĐƯỢC phá ngang trình phát đẩy về "Đang lấy link video…" — cứ cho xem hết đoạn đệm rồi mới tự nối tiếp đúng mốc!
-            const ahead = started ? getBufferedAhead() : 0;
+            // Nếu người dùng ĐANG XEM phần video & âm thanh nền gốc đã nạp sẵn trong bộ đệm trình duyệt (>2.5s đệm):
+            // KHÔNG ĐƯỢC phá ngang trình phát đẩy về "Đang lấy link video…" — cứ cho xem hết đoạn đệm có đủ tiếng rồi mới tự nối tiếp đúng mốc!
+            const ahead = started
+              ? Math.min(getBufferedAhead(), getPlayableBgAhead())
+              : 0;
             if (started && ahead > 2.5) {
               serverSessionLost = true;
               persistActiveJob(false);
@@ -4274,8 +4398,19 @@
     const hasSigName = isVoice && /^voice_\d{5}_[a-f0-9]{6,16}\.mp3$/.test(fname);
     const qs = (isVoice && !hasSigName) ? `?v=${encodeURIComponent(version)}` : "";
     fetch(api(`/media/${jobId}/${fname}${qs}`), (isVoice && !hasSigName) ? { cache: "no-store" } : undefined)
-      .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.arrayBuffer(); })
-      .then((ab) => ctx.decodeAudioData(ab))
+      .then((r) => {
+        if (!r.ok) {
+          const err = new Error(`HTTP ${r.status}`);
+          err.status = r.status;
+          err.realBackend404 = isRealBackend404(r);
+          throw err;
+        }
+        return r.arrayBuffer();
+      })
+      .then((ab) => {
+        const decCtx = ensureAudioContext(false) || ctx;
+        return decCtx.decodeAudioData(ab);
+      })
       .then((buf) => {
         loadingStems.delete(stemKey);
         if (!job || job.id !== jobId) return;
@@ -4291,9 +4426,26 @@
           syncDualAudio(false);
         }
       })
-      .catch(() => {
+      .catch((err) => {
         loadingStems.delete(stemKey);
         if (!job || job.id !== jobId) return;
+        // Nếu file âm thanh nền gốc bg_*.mp3 trả về 404 thực từ backend (ví dụ phiên đã dịch xong/để lâu và Render vừa nghỉ xoá ổ đĩa tạm):
+        // tự đánh dấu mất phiên server & khôi phục ngay đúng mốc đang xem để KHÔNG BAO GIỜ phát video không tiếng!
+        if (!isVoice && !isSpeech && err && err.realBackend404 && useWebAudioOrig()) {
+          const segs = job.segments_audio || [];
+          const curK = findAudioSegmentIndex(segs, getPlayerTime());
+          const curSegIdx = curK >= 0 ? segs[curK].i : -1;
+          serverSessionLost = true;
+          persistActiveJob(false);
+          if (job.status !== "done") {
+            job.status = "stopped";
+            syncStopResumeBtn();
+          }
+          if (segIdx === curSegIdx && !(bgBuffers.get(curSegIdx) instanceof AudioBuffer)) {
+            resumeLostServerSession(null, { force: false });
+          }
+          return;
+        }
         if (attempt < 2) {
           setTimeout(() => fetchStemBuffer(jobId, kind, segIdx, map, version, voiceFile, attempt + 1), 700 * (attempt + 1));
         }
@@ -4305,10 +4457,11 @@
     const segs = job.segments_audio;
     const t = started ? getPlayerTime() : 0;
     const curK = Math.max(0, findAudioSegmentIndex(segs, t));
+    const curSegI = segs[curK] ? segs[curK].i : -1;
     const voiceEnabled = job.options && job.options.voice !== "off";
     const wantSpeech = wantOrigSpeechStem();
     const aheadCnt = IS_MOBILE_DEVICE ? 2 : 3;
-    const keepBehind = IS_MOBILE_DEVICE ? 2 : 4;
+    const keepBehind = IS_MOBILE_DEVICE ? 3 : 6;
 
     for (let k = curK; k <= Math.min(segs.length - 1, curK + aheadCnt); k++) {
       const s = segs[k];
@@ -4330,10 +4483,10 @@
     if (curK > keepBehind + 1) {
       const minKeep = segs[curK - keepBehind].i;
       for (const key of voiceBuffers.keys()) {
-        if (key < minKeep) { voiceBuffers.delete(key); voiceBufferKeys.delete(key); }
+        if (key < minKeep && key !== curSegI) { voiceBuffers.delete(key); voiceBufferKeys.delete(key); }
       }
-      for (const key of bgBuffers.keys()) if (key < minKeep) bgBuffers.delete(key);
-      for (const key of speechBuffers.keys()) if (key < minKeep) speechBuffers.delete(key);
+      for (const key of bgBuffers.keys()) if (key < minKeep && key !== curSegI) bgBuffers.delete(key);
+      for (const key of speechBuffers.keys()) if (key < minKeep && key !== curSegI) speechBuffers.delete(key);
     }
   }
 
@@ -4352,6 +4505,8 @@
       const b = activeBgNode;
       activeBgNode = null;
       activeBgSeg = -1;
+      activeBgCtxStart = 0;
+      activeBgVideoAnchor = 0;
       try { b.onended = null; b.stop(); b.disconnect(); } catch { /* ignore */ }
     }
   }
@@ -4361,6 +4516,8 @@
       const s = activeSpeechNode;
       activeSpeechNode = null;
       activeSpeechSeg = -1;
+      activeSpeechCtxStart = 0;
+      activeSpeechVideoAnchor = 0;
       try { s.onended = null; s.stop(); s.disconnect(); } catch { /* ignore */ }
     }
   }
@@ -4374,7 +4531,7 @@
   function syncDualAudio(force = false) {
     updateAudioUnlockBanner();
     syncWatchingClass();
-    if (!job || !job.dual_audio || !started || !audioCtx || audioCtx.state !== "running") {
+    if (!job || !job.dual_audio || !started) {
       stopStemNodes();
       return;
     }
@@ -4382,6 +4539,31 @@
       stopStemNodes();
       return;
     }
+    if (!audioCtx || audioCtx.state === "closed") {
+      ensureAudioContext(false);
+    }
+    if (!audioCtx || audioCtx.state !== "running") {
+      stopStemNodes();
+      if (audioCtx && isAudioCtxInactive(audioCtx)) resumeAudioContext();
+      return;
+    }
+
+    const nowPerf = performance.now();
+    // Phát hiện WebAudio bị đóng băng đồng hồ phần cứng (zombie AudioContext trên iOS Safari sau khi để nền lâu) → tự tái tạo ngay!
+    const ctxNow = Number(audioCtx.currentTime) || 0;
+    if (activeBgNode || activeVoiceNode || activeSpeechNode) {
+      if (ctxNow > audioCtxClockVal + 0.002) {
+        audioCtxClockVal = ctxNow;
+        audioCtxClockAt = nowPerf;
+      } else if (nowPerf - audioCtxClockAt > 650) {
+        recreateAudioContext(false);
+        return;
+      }
+    } else {
+      audioCtxClockVal = ctxNow;
+      audioCtxClockAt = nowPerf;
+    }
+
     const segs = job.segments_audio || [];
     const t = getPlayerTime();
     const k = findAudioSegmentIndex(segs, t);
@@ -4394,7 +4576,6 @@
     const voiceEnabled = job.options && job.options.voice !== "off" && segMeta.voice;
     const offset = Math.max(0, t - segMeta.start);
     const hwLat = Math.min(0.14, Math.max(0, Number(audioCtx.outputLatency || audioCtx.baseLatency || 0)));
-    const nowPerf = performance.now();
 
     // --- Kênh 1: Giọng thuyết minh (khớp khẩu hình, đổi giọng mượt mà không ngắt quãng) ---
     if (!voiceEnabled) {
@@ -4416,50 +4597,72 @@
       if (needVoiceRestart && vBuf instanceof AudioBuffer && voiceOffset < vBuf.duration - 0.03) {
         if (drifted) lastDriftResyncAt = nowPerf;
         stopVoiceNode();
-        const src = audioCtx.createBufferSource();
-        src.buffer = vBuf;
-        src.playbackRate.value = rate;
-        src.connect(dubGain);
-        src.start(0, voiceOffset);
-        activeVoiceNode = src;
-        activeVoiceSeg = segMeta.i;
-        activeVoiceKey = loadedKey;
-        activeVoiceCtxStart = audioCtx.currentTime;
-        activeVoiceVideoAnchor = t;
-        src.onended = () => {
-          if (activeVoiceNode === src) {
-            activeVoiceNode = null;
-            activeVoiceSeg = -1;
-            activeVoiceKey = "";
-            syncDualAudio(true);
-          }
-        };
+        try {
+          const src = audioCtx.createBufferSource();
+          src.buffer = vBuf;
+          src.playbackRate.value = rate;
+          src.connect(dubGain);
+          src.start(0, voiceOffset);
+          activeVoiceNode = src;
+          activeVoiceSeg = segMeta.i;
+          activeVoiceKey = loadedKey;
+          activeVoiceCtxStart = audioCtx.currentTime;
+          activeVoiceVideoAnchor = t;
+          src.onended = () => {
+            if (activeVoiceNode === src) {
+              activeVoiceNode = null;
+              activeVoiceSeg = -1;
+              activeVoiceKey = "";
+              syncDualAudio(true);
+            }
+          };
+        } catch {
+          voiceBuffers.delete(segMeta.i);
+          voiceBufferKeys.delete(segMeta.i);
+          fetchStemBuffer(job.id, "voice", segMeta.i, voiceBuffers, Number(segMeta.v || 1), segMeta.vf || "");
+        }
       }
     }
 
     // --- Kênh 2: Âm thanh nền + hiệu ứng + nhạc hát gốc nguyên bản (bg_*.mp3 -> origGain) ---
     if (useWebAudioOrig() && segMeta.bg !== false) {
-      const needBgRestart = force || !activeBgNode || activeBgSeg !== segMeta.i;
+      const expectedBgT = activeBgVideoAnchor + (audioCtx.currentTime - activeBgCtxStart) * rate;
+      const bgDrifted = activeBgNode && Math.abs(expectedBgT - t) > 0.25 && (nowPerf - lastDriftResyncAt > 1500);
+      const needBgRestart = force || !activeBgNode || activeBgSeg !== segMeta.i || bgDrifted;
       if (needBgRestart) {
         const bBuf = bgBuffers.get(segMeta.i);
         const bgOffset = Math.max(0, offset + hwLat);
         if (bBuf instanceof AudioBuffer && bgOffset < bBuf.duration - 0.03) {
+          if (bgDrifted) lastDriftResyncAt = nowPerf;
           stopBgNode();
-          const bSrc = audioCtx.createBufferSource();
-          bSrc.buffer = bBuf;
-          bSrc.playbackRate.value = rate;
-          bSrc.connect(origGain);
-          bSrc.start(0, bgOffset);
-          activeBgNode = bSrc;
-          activeBgSeg = segMeta.i;
-          bSrc.onended = () => {
-            if (activeBgNode === bSrc) {
-              activeBgNode = null;
-              activeBgSeg = -1;
-              syncDualAudio(true);
-            }
-          };
+          try {
+            const bSrc = audioCtx.createBufferSource();
+            bSrc.buffer = bBuf;
+            bSrc.playbackRate.value = rate;
+            bSrc.connect(origGain);
+            bSrc.start(0, bgOffset);
+            activeBgNode = bSrc;
+            activeBgSeg = segMeta.i;
+            activeBgCtxStart = audioCtx.currentTime;
+            activeBgVideoAnchor = t;
+            bSrc.onended = () => {
+              if (activeBgNode === bSrc) {
+                activeBgNode = null;
+                activeBgSeg = -1;
+                activeBgCtxStart = 0;
+                activeBgVideoAnchor = 0;
+                syncDualAudio(true);
+              }
+            };
+          } catch {
+            bgBuffers.delete(segMeta.i);
+            fetchStemBuffer(job.id, "bg", segMeta.i, bgBuffers, 1);
+          }
         } else if (!bBuf) {
+          if (serverSessionLost) {
+            resumeLostServerSession(null, { force: false });
+            return;
+          }
           fetchStemBuffer(job.id, "bg", segMeta.i, bgBuffers, 1);
         }
       }
@@ -4469,26 +4672,38 @@
     if (!useWebAudioOrig() || !segMeta.speech) {
       stopSpeechNode();
     } else if (wantOrigSpeechStem()) {
-      const needSpeechRestart = force || !activeSpeechNode || activeSpeechSeg !== segMeta.i;
+      const expectedSpT = activeSpeechVideoAnchor + (audioCtx.currentTime - activeSpeechCtxStart) * rate;
+      const spDrifted = activeSpeechNode && Math.abs(expectedSpT - t) > 0.25 && (nowPerf - lastDriftResyncAt > 1500);
+      const needSpeechRestart = force || !activeSpeechNode || activeSpeechSeg !== segMeta.i || spDrifted;
       if (needSpeechRestart) {
         const sBuf = speechBuffers.get(segMeta.i);
         const speechOffset = Math.max(0, offset + hwLat);
         if (sBuf instanceof AudioBuffer && speechOffset < sBuf.duration - 0.03) {
+          if (spDrifted) lastDriftResyncAt = nowPerf;
           stopSpeechNode();
-          const sSrc = audioCtx.createBufferSource();
-          sSrc.buffer = sBuf;
-          sSrc.playbackRate.value = rate;
-          sSrc.connect(origSpeechGain);
-          sSrc.start(0, speechOffset);
-          activeSpeechNode = sSrc;
-          activeSpeechSeg = segMeta.i;
-          sSrc.onended = () => {
-            if (activeSpeechNode === sSrc) {
-              activeSpeechNode = null;
-              activeSpeechSeg = -1;
-              syncDualAudio(true);
-            }
-          };
+          try {
+            const sSrc = audioCtx.createBufferSource();
+            sSrc.buffer = sBuf;
+            sSrc.playbackRate.value = rate;
+            sSrc.connect(origSpeechGain);
+            sSrc.start(0, speechOffset);
+            activeSpeechNode = sSrc;
+            activeSpeechSeg = segMeta.i;
+            activeSpeechCtxStart = audioCtx.currentTime;
+            activeSpeechVideoAnchor = t;
+            sSrc.onended = () => {
+              if (activeSpeechNode === sSrc) {
+                activeSpeechNode = null;
+                activeSpeechSeg = -1;
+                activeSpeechCtxStart = 0;
+                activeSpeechVideoAnchor = 0;
+                syncDualAudio(true);
+              }
+            };
+          } catch {
+            speechBuffers.delete(segMeta.i);
+            fetchStemBuffer(job.id, "speech", segMeta.i, speechBuffers, 1);
+          }
         } else if (!sBuf) {
           fetchStemBuffer(job.id, "speech", segMeta.i, speechBuffers, 1);
         }
@@ -4644,8 +4859,8 @@
               hideStatus();
               syncWatchingClass();
               ensureAudioContext(false);
-              if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
-              applyAudioGains();
+              resumeAudioContext();
+              applyAudioGains(true);
               prefetchAudioStems();
               syncDualAudio(true);
             } else {
@@ -4781,7 +4996,7 @@
       syncWatchingClass();
       return;
     }
-    if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    resumeAudioContext();
     let settled = false;
     const failSafe = setTimeout(() => {
       if (!settled) {
@@ -4799,6 +5014,7 @@
           hideStatus();
           if (pendingSeekTime > 0.8) applyPendingSeekIfReady();
           syncWatchingClass();
+          applyAudioGains(true);
           syncDualAudio(true);
         }).catch(() => {
           if (settled) return;
@@ -4812,6 +5028,7 @@
         hideStatus();
         if (pendingSeekTime > 0.8) applyPendingSeekIfReady();
         syncWatchingClass();
+        applyAudioGains(true);
         syncDualAudio(true);
       }
     } catch {
@@ -4827,6 +5044,7 @@
     setBufferWait(false);
     hideStatus();
     ensureAudioContext(true);
+    resumeAudioContext();
     if (!origMuted) el.video.muted = false;
     if (usingNativeHls && job && !el.video.src) {
       el.video.src = api(job.playlist);
@@ -4837,7 +5055,7 @@
     playMedia().then(() => {
       if (pendingSeekTime > 0.8) applyPendingSeekIfReady();
       syncWatchingClass();
-      applyAudioGains();
+      applyAudioGains(true);
       syncDualAudio(true);
     }).catch(() => {
       showReadyToPlayPrompt();
@@ -4892,6 +5110,14 @@
   el.video.addEventListener("canplay", _retryPendingSeek);
   el.video.addEventListener("durationchange", _retryPendingSeek);
 
+  // Bắt ngay thao tác bấm Play trên trình phát gốc (đặc biệt sau khi để lâu quay lại trên iPhone/Safari) để đánh thức AudioContext ngay trong cử chỉ chạm!
+  el.video.addEventListener("play", () => {
+    ensureAudioContext(true);
+    resumeAudioContext();
+    applyAudioGains(true);
+    prefetchAudioStems();
+  });
+
   el.video.addEventListener("playing", () => {
     clearTimeout(playerReadyTimer);
     if (pendingSeekTime > 0.8) {
@@ -4911,7 +5137,9 @@
     }
     setBufferWait(false);
     syncWatchingClass();
-    if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    ensureAudioContext(false);
+    resumeAudioContext();
+    applyAudioGains(true);
     prefetchAudioStems();
     syncDualAudio(true);
   });
@@ -5010,19 +5238,32 @@
     }
   });
 
-  window.addEventListener("pagehide", () => persistActiveJob(false));
+  window.addEventListener("pagehide", () => {
+    hiddenSinceAt = Date.now();
+    stopStemNodes();
+    persistActiveJob(false);
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
+      hiddenSinceAt = Date.now();
       persistActiveJob(true);
       stopFxLoop(false);
       if (typeof stopPlaybackLoop === "function") stopPlaybackLoop();
       if (audioCtx && audioCtx.state === "running" && (!job || !started || !isPlayerPlaying())) {
+        stopStemNodes();
         audioCtx.suspend().catch(() => {});
       }
     } else {
+      const awayMs = hiddenSinceAt > 0 ? (Date.now() - hiddenSinceAt) : 0;
+      lastAwayMs = Math.max(lastAwayMs, awayMs);
+      hiddenSinceAt = 0;
       if (el.watch.hidden) bumpFxActivity();
       else {
         syncFxLoopState();
+        // Sau khi rời ứng dụng lâu (>5s): huỷ sạch node âm thanh cũ (tránh node bg chết âm thầm) và đánh thức lại AudioContext!
+        if (awayMs > 5000) {
+          stopStemNodes();
+        }
         // Nếu iOS giải phóng bộ nhớ video ở nền khiến currentTime tụt về 0 hoặc readyState=0 → tự khôi phục đúng đoạn đang dừng!
         if (job && started && !isYtMode() && lastKnownPlayerTime > 2.0) {
           const curNow = Number(el.video.currentTime) || 0;
@@ -5046,7 +5287,19 @@
             }
           }
         }
-        if (started && isPlayerPlaying() && typeof startPlaybackLoop === "function") startPlaybackLoop();
+        if (job && started) {
+          ensureAudioContext(false);
+          if (isPlayerPlaying()) {
+            resumeAudioContext();
+            applyAudioGains(true);
+            prefetchAudioStems();
+            syncDualAudio(true);
+            if (typeof startPlaybackLoop === "function") startPlaybackLoop();
+          } else {
+            applyAudioGains(true);
+            updateAudioUnlockBanner();
+          }
+        }
       }
     }
   });
@@ -6173,6 +6426,9 @@
     const now = Date.now();
     if (now - lastResumeCheckAt < 2500) return;
     lastResumeCheckAt = now;
+    const awayMs = Math.max(lastAwayMs, hiddenSinceAt > 0 ? (now - hiddenSinceAt) : 0);
+    lastAwayMs = 0;
+    hiddenSinceAt = 0;
 
     // Khi quay lại từ app khác (FB/Zalo...) mà iOS vừa thu hồi bộ đệm <video> khiến vị trí tụt về 0: tự khôi phục đúng mốc đã dừng!
     if (job && started && !isYtMode()) {
@@ -6196,7 +6452,16 @@
       }
     }
 
-    resolveApiBase().then(() => {
+    if (job && started) {
+      applyAudioGains(true);
+      if (isPlayerPlaying()) {
+        resumeAudioContext();
+        prefetchAudioStems();
+        syncDualAudio(true);
+      }
+    }
+
+    resolveApiBase().then(async () => {
       loadHealth();
       if (createJobInFlight || uploadInFlight || restoreInFlight) return;
       if (job && !serverSessionLost && (["resolving", "processing", "paused"].includes(job.status) || job.redubbing)) {
@@ -6211,6 +6476,25 @@
           clearTimeout(pollTimer);
           poll();
         }
+      } else if (job && started && useWebAudioOrig() && !serverSessionLost && ["done", "stopped"].includes(job.status) && awayMs > 20000) {
+        // Khi video đã dịch xong (poll không chạy) và người dùng rời trang lâu (>20s):
+        // kiểm tra nhẹ xem Render có vừa nghỉ làm mất file bg_*.mp3 hay không để khôi phục đúng mốc (không bao giờ mất tiếng gốc!)
+        const checkId = job.id;
+        try {
+          const r = await fetch(api(`/api/jobs/${checkId}?since=${cues.length}`), { cache: "no-store" });
+          if (!job || job.id !== checkId) return;
+          if (r.status === 404 && isRealBackend404(r)) {
+            const bgAhead = getPlayableBgAhead();
+            if (bgAhead > 2.5) {
+              serverSessionLost = true;
+              persistActiveJob(false);
+            } else {
+              await resumeLostServerSession(null, { force: false });
+            }
+          } else if (r.ok) {
+            prefetchAudioStems();
+          }
+        } catch { /* bỏ qua lỗi mạng nhất thời */ }
       } else if (!job && !el.watch.hidden && recoveryItem) {
         restoreSessionOnBoot();
       } else if (!job && el.watch.hidden) {
