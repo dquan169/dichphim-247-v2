@@ -3,6 +3,14 @@
   "use strict";
   const $ = (s) => document.querySelector(s);
   const LANGS = { vi: "Tiếng Việt", en: "English", zh: "中文", ja: "日本語", ko: "한국어", th: "ไทย", id: "Bahasa Indonesia", fr: "Français", es: "Español" };
+  const TRANS_STYLES = {
+    cinema: "Điện ảnh chuẩn rạp",
+    historical: "Cổ trang · Kiếm hiệp",
+    modern: "Hiện đại · Đời thường",
+    drama: "Kịch tính · Hành động",
+    anime: "Anime · Hoạt hình",
+    review: "Thuyết minh · Review",
+  };
   const IS_MOBILE_DEVICE = Boolean(
     (window.matchMedia && (window.matchMedia("(pointer: coarse)").matches || window.matchMedia("(hover: none)").matches))
     || window.innerWidth <= 900
@@ -26,7 +34,7 @@
 
   const DEFAULTS = {
     voice: "auto", female_voice: "hoaimy", male_voice: "namminh", ai_voice: "ai_review", dub_style: "natural",
-    dub_speed: 1.0,
+    dub_speed: 1.0, trans_style: "cinema",
     audio_mode: "separate", chunk_seconds: "10", chunk_v2: true,
     target_lang: "vi", sub_mode: "tr", sub_size: "100",
     dub_vol: 130, orig_speech_vol: 0, orig_vol: 100, vol_v2: true, vol_v3: true, vol_v4: true, sub_v2: true,
@@ -233,6 +241,7 @@
     size: $("#sub-size"), transcript: $("#transcript"), cueCount: $("#cue-count"), autoscroll: $("#autoscroll"),
     logs: $("#logs"), statDone: $("#stat-done"), statSpeed: $("#stat-speed"), statBuffer: $("#stat-buffer"),
     lang: $("#target-lang"),
+    transStyle: $("#trans-style"),
     femaleVoice: $("#female-voice"), maleVoice: $("#male-voice"), aiVoice: $("#ai-voice"),
     fieldFemale: $("#field-female-voice"), fieldMale: $("#field-male-voice"), fieldAi: $("#field-ai-voice"),
     fieldStyle: $("#field-style"), fieldDubSpeed: $("#field-dub-speed"),
@@ -3194,6 +3203,9 @@
       seg.querySelectorAll("button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.value === v)));
     });
     el.lang.value = settings.target_lang;
+    const activeTransStyle = TRANS_STYLES[settings.trans_style] ? settings.trans_style : "cinema";
+    settings.trans_style = activeTransStyle;
+    if (el.transStyle) el.transStyle.value = activeTransStyle;
     el.femaleVoice.value = settings.female_voice;
     el.maleVoice.value = settings.male_voice;
     el.aiVoice.value = settings.ai_voice;
@@ -3238,8 +3250,9 @@
       b.setAttribute("aria-pressed", String(Math.abs(Number(b.dataset.speedVal) - spd) < 0.01));
     });
 
+    const transLabel = TRANS_STYLES[activeTransStyle] || TRANS_STYLES.cinema;
     if (voiceOff) {
-      el.hint.textContent = "Giữ nguyên 100% âm thanh gốc, chỉ hiển thị phụ đề song ngữ trực tiếp.";
+      el.hint.textContent = `Giữ nguyên 100% âm thanh gốc, chỉ hiển thị phụ đề trực tiếp · văn phong ${transLabel}.`;
     } else {
       const fName = selectedOptionText(el.femaleVoice);
       const mName = selectedOptionText(el.maleVoice);
@@ -3259,7 +3272,7 @@
         ? "chỉ tách giọng nói, giữ nguyên 100% âm thanh nền & nhạc hát gốc"
         : settings.audio_mode === "duck" ? "giảm nhỏ tiếng gốc khi có thoại" : "tắt mặc định tiếng gốc";
       const spdTxt = Math.abs(spd - 1.0) >= 0.02 ? ` · tốc độ ${spd.toFixed(2)}x` : "";
-      el.hint.textContent = `${pairTxt}${spdTxt} · ${styleNames[settings.dub_style] || styleNames.natural} · ${modeTxt}.`;
+      el.hint.textContent = `${pairTxt}${spdTxt} · dịch kiểu ${transLabel} · ${styleNames[settings.dub_style] || styleNames.natural} · ${modeTxt}.`;
     }
     updateDownloadLink();
     renderVolumeUi();
@@ -3299,6 +3312,7 @@
     });
   });
   el.lang.addEventListener("change", () => { settings.target_lang = el.lang.value; save(); renderSettings(); });
+  el.transStyle?.addEventListener("change", () => { settings.trans_style = el.transStyle.value; save(); renderSettings(); });
   el.femaleVoice.addEventListener("change", () => { settings.female_voice = el.femaleVoice.value; save(); renderSettings(); });
   el.maleVoice.addEventListener("change", () => { settings.male_voice = el.maleVoice.value; save(); renderSettings(); });
   el.aiVoice.addEventListener("change", () => { settings.ai_voice = el.aiVoice.value; save(); renderSettings(); });
@@ -4213,6 +4227,7 @@
       fd.append("ai_voice", settings.ai_voice);
       fd.append("dub_style", settings.dub_style);
       fd.append("dub_speed", String(Number(settings.dub_speed || 1.0)));
+      fd.append("trans_style", settings.trans_style || "cinema");
       fd.append("audio_mode", settings.audio_mode);
       fd.append("chunk_seconds", String(Number(settings.chunk_seconds)));
       fd.append("engine", "auto");
@@ -4675,6 +4690,7 @@
       ai_voice: srcOpts.ai_voice || settings.ai_voice,
       dub_style: srcOpts.dub_style || settings.dub_style,
       dub_speed: Number(srcOpts.dub_speed || settings.dub_speed || 1.0),
+      trans_style: srcOpts.trans_style || settings.trans_style || "cinema",
       audio_mode: srcOpts.audio_mode || settings.audio_mode,
       chunk_seconds: Number(srcOpts.chunk_seconds || settings.chunk_seconds),
       engine: "auto",
@@ -5129,9 +5145,11 @@
       : d.options.voice === "ai"
         ? `CapCut AI · ${sepTag}`
         : sepTag;
+    const transStyleTag = TRANS_STYLES[d.options?.trans_style] || TRANS_STYLES.cinema;
     const parts = [
       info.extractor,
       `${d.language || "Đang nhận diện ngôn ngữ"} → ${LANGS[d.options.target_lang] || d.options.target_lang}`,
+      transStyleTag,
       engineLabel,
       voiceBadge,
     ];

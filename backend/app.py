@@ -175,6 +175,7 @@ class CreateJob(BaseModel):
     ai_voice: str = "ai_review"
     dub_style: str = "natural"
     dub_speed: float = 1.0
+    trans_style: str = "cinema"
     audio_mode: str = "separate"
     chunk_seconds: int = 10
     engine: str = "auto"
@@ -345,6 +346,7 @@ async def health():
         "auth_providers": pub["auth_providers"],
         "settings": pub,
         "voices": tts.public_voice_catalog(),
+        "trans_styles": translator.public_trans_styles(),
     }
 
 
@@ -860,12 +862,18 @@ def _pick_eviction_victim(active: list[Job]) -> Job:
     return min(active, key=lambda j: (0 if j.status == "paused" else 1, j.last_access, j.created))
 
 
-def _find_reusable_job(url: str, target_lang: str, start_at: float = 0.0) -> Job | None:
-    """Tìm phiên dịch đã có trên máy chủ cho cùng link video & ngôn ngữ để mở lại ngay (không dịch lại từ đầu)."""
+def _find_reusable_job(
+    url: str,
+    target_lang: str,
+    start_at: float = 0.0,
+    trans_style: str | None = None,
+) -> Job | None:
+    """Tìm phiên dịch đã có trên máy chủ cho cùng link video, ngôn ngữ & phong cách dịch để mở lại ngay (không dịch lại từ đầu)."""
     norm = _normalize_match_url(url)
     if not norm:
         return None
     want_start = max(0.0, float(start_at or 0.0))
+    want_style = translator.normalize_trans_style(trans_style) if trans_style is not None else None
     candidates: list[Job] = []
     for j in JOBS.values():
         if j.status == "error" or j.source_type == "upload":
@@ -873,6 +881,8 @@ def _find_reusable_job(url: str, target_lang: str, start_at: float = 0.0) -> Job
         if _normalize_match_url(j.url) != norm:
             continue
         if (j.opts.target_lang or "vi") != (target_lang or "vi"):
+            continue
+        if want_style is not None and translator.normalize_trans_style(getattr(j.opts, "trans_style", None)) != want_style:
             continue
         # Phiên cũ chỉ dùng lại được nếu nó đã bao phủ (hoặc bắt đầu trước/ngay sát) mốc người dùng muốn xem
         if j.time_offset > want_start + 4.0:
@@ -890,10 +900,15 @@ def _find_reusable_job(url: str, target_lang: str, start_at: float = 0.0) -> Job
 
 
 @app.get("/api/jobs/match")
-async def match_existing_job(url: str, target_lang: str = "vi", start_at: float = 0.0):
+async def match_existing_job(
+    url: str,
+    target_lang: str = "vi",
+    start_at: float = 0.0,
+    trans_style: str | None = None,
+):
     from .resolver import extract_first_url
     clean_url = extract_first_url(url)
-    job = _find_reusable_job(clean_url, target_lang, start_at)
+    job = _find_reusable_job(clean_url, target_lang, start_at, trans_style=trans_style)
     if not job:
         return {"found": False, "job": None}
     job.last_access = time.time()
@@ -960,7 +975,7 @@ async def create_job(
     raw_start = body.start_at if body.start_at > 0 else (body.start_time or 0.0)
     start_at = max(0.0, float(raw_start or 0.0))
     if not body.force_new:
-        existing = _find_reusable_job(url, body.target_lang, start_at)
+        existing = _find_reusable_job(url, body.target_lang, start_at, trans_style=body.trans_style)
         if existing is not None:
             existing.last_access = time.time()
             # Nếu phiên cũ bị dừng giữa chừng nhưng vẫn còn dữ liệu đã dịch → tự nối tiếp luôn!
@@ -984,6 +999,7 @@ async def create_job(
         ai_voice=body.ai_voice,
         dub_style=body.dub_style,
         dub_speed=body.dub_speed,
+        trans_style=body.trans_style,
     )
     job = Job(url, opts, start_at=start_at, referer=referer)
     JOBS[job.id] = job
@@ -1050,6 +1066,7 @@ async def create_upload_job(
     ai_voice: str = Form("ai_review"),
     dub_style: str = Form("natural"),
     dub_speed: float = Form(1.0),
+    trans_style: str = Form("cinema"),
     audio_mode: str = Form("separate"),
     chunk_seconds: int = Form(10),
     engine: str = Form("auto"),
@@ -1137,6 +1154,7 @@ async def create_upload_job(
         ai_voice=ai_voice,
         dub_style=dub_style,
         dub_speed=dub_speed,
+        trans_style=trans_style,
     )
     title = _clean_upload_title(file.filename)
     safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", title).strip("_")[:48] or "media"

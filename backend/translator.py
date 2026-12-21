@@ -315,9 +315,161 @@ _HIST_MARKERS = (
     "银两", "银子", "银锭", "铜钱", "主事", "掌柜", "公子", "小姐", "大人", "陛下",
     "皇上", "王爷", "将军", "师父", "师尊", "弟子", "客栈", "江湖", "武功", "老子",
     "老夫", "本宫", "本王", "妾身", "杀身之祸", "朝廷", "县令", "书院",
+    "武林", "仙界", "仙尊", "魔尊", "少侠", "大侠", "女侠", "殿下", "皇后", "太后",
+    "太监", "奴才", "贫道", "晚辈", "前辈", "少爷", "姑娘", "圣旨", "剑气", "灵气",
+    "筑基", "金丹", "元婴", "渡劫", "秘境", "长老", "掌门", "侯爷", "世子", "太傅",
+    "cổ trang", "kiếm hiệp", "tiên hiệp", "tu tiên", "cung đấu", "xuyên không",
+    "trọng sinh", "hoàng thượng", "vương gia", "wuxia", "xianxia", "dynasty", "emperor",
+)
+_ANIME_MARKERS = (
+    "anime", "donghua", "hoạt hình", "ova", "amv", "动漫", "动画", "番剧", "国漫",
+    "アニメ", "漫画", "俺", "貴様", "先輩", "せんぱい", "必殺", "魔法", "魔王",
+    "勇者", "異世界", "転生", "chakra", "jutsu", "sensei", "senpai", "shonen",
+)
+_DRAMA_ACTION_MARKERS = (
+    "trailer", "action", "thriller", "crime", "detective", "mafia", "swat", "assassin",
+    "hành động", "trinh thám", "hình sự", "xã hội đen", "tvb", "特工", "警官",
+    "警察", "黑帮", "杀手", "卧底", "枪战", "狙击", "特警", "犯罪", "悬疑",
+)
+_REVIEW_MARKERS = (
+    "review", "tóm tắt phim", "recap", "explained", "breakdown", "movie recap",
+    "story recap", "解说", "一口气看完", "电影解说", "剧情解析", "分钟看完", "深度解析",
 )
 _MALE_SELF = ("老子", "老夫", "小爷", "爷爷我", "小生", "在下", "本王", "本座", "本少")
 _FEMALE_SELF = ("老娘", "本宫", "妾身", "本小姐", "本姑娘", "奴家")
+
+DEFAULT_TRANS_STYLE = "cinema"
+
+TRANS_STYLES: dict[str, dict[str, str]] = {
+    "cinema": {
+        "label": "Điện ảnh chuẩn rạp (Tự động theo thể loại)",
+        "short": "Điện ảnh chuẩn rạp",
+        "desc": "Tự nhận diện thể loại phim, lời thoại giàu cảm xúc, khẩu ngữ tự nhiên và xưng hô mượt như phim chiếu rạp.",
+    },
+    "historical": {
+        "label": "Cổ trang · Kiếm hiệp · Tiên hiệp",
+        "short": "Cổ trang · Kiếm hiệp",
+        "desc": "Văn phong Hán-Việt hào sảng, tao nhã (ta–ngươi, huynh–đệ, tại hạ, bệ hạ, công tử, cô nương), chuẩn chiêu thức & danh hiệu.",
+    },
+    "modern": {
+        "label": "Hiện đại · Đời thường (Hàn / Âu Mỹ / Đô thị)",
+        "short": "Hiện đại · Đời thường",
+        "desc": "Đối thoại tự nhiên như người Việt nói ngoài đời (anh–em, cậu–tớ, mày–tao đúng sắc thái), không dịch cứng từng từ.",
+    },
+    "drama": {
+        "label": "Kịch tính · Hành động · Trinh thám",
+        "short": "Kịch tính · Hành động",
+        "desc": "Câu thoại ngắn, sắc, dứt khoát, cao trào mạnh và giàu ẩn ý, chuẩn nhịp phim hành động / hình sự / TVB.",
+    },
+    "anime": {
+        "label": "Anime · Hoạt hình · Phiêu lưu",
+        "short": "Anime · Hoạt hình",
+        "desc": "Trẻ trung, giàu năng lượng, biểu cảm mạnh, giữ trọn cá tính nhân vật và khí chất chiêu thức.",
+    },
+    "review": {
+        "label": "Thuyết minh · Kể chuyện · Review phim",
+        "short": "Thuyết minh · Review",
+        "desc": "Văn phong dẫn chuyện điện ảnh cuốn hút, sắc sảo, súc tích, ngắt nghỉ giàu nhịp điệu.",
+    },
+}
+
+
+def normalize_trans_style(style: str | None) -> str:
+    s = str(style or "").strip().lower()
+    return s if s in TRANS_STYLES else DEFAULT_TRANS_STYLE
+
+
+def public_trans_styles() -> list[dict[str, str]]:
+    return [
+        {"id": sid, "label": meta["label"], "short": meta["short"], "desc": meta["desc"]}
+        for sid, meta in TRANS_STYLES.items()
+    ]
+
+
+def _detect_cinematic_genre(
+    title: str | None = None,
+    context: list[dict] | None = None,
+    sample_text: str = "",
+) -> str:
+    """Tự động nhận diện thể loại phim từ tiêu đề & ngữ cảnh thoại để tinh chỉnh văn phong điện ảnh."""
+    pieces = [title or "", sample_text or ""]
+    for c in (context or [])[-8:]:
+        pieces.append(str(c.get("text") or ""))
+        pieces.append(str(c.get("tr") or ""))
+    raw = " ".join(pieces)
+    low = raw.lower()
+    if any(m in raw or m in low for m in _REVIEW_MARKERS):
+        return "review"
+    if any(m in raw or m in low for m in _HIST_MARKERS):
+        return "historical"
+    if any(m in raw or m in low for m in _ANIME_MARKERS):
+        return "anime"
+    if any(m in raw or m in low for m in _DRAMA_ACTION_MARKERS):
+        return "drama"
+    return "modern"
+
+
+def _build_cinema_rules(
+    target: str,
+    trans_style: str = DEFAULT_TRANS_STYLE,
+    title: str | None = None,
+    context: list[dict] | None = None,
+    sample_text: str = "",
+) -> str:
+    """Xây dựng bộ quy tắc dịch thuật điện ảnh chuẩn phim rạp cho Gemini Audio, Gemini YouTube & Groq LLM."""
+    style = normalize_trans_style(trans_style)
+    effective = _detect_cinematic_genre(title, context, sample_text) if style == "cinema" else style
+
+    if target != "vi":
+        non_vi_style = {
+            "historical": "Use elevated, period-drama / martial-arts theatrical phrasing, authentic titles, and poetic cadence.",
+            "modern": "Use natural, idiomatic everyday screenplay dialogue—contractions, subtext, zero robotic word-for-word phrasing.",
+            "drama": "Use tight, punchy, high-stakes cinema dialogue—sharp commands, crisp tension, subtext over exposition.",
+            "anime": "Use energetic, expressive anime-dubbing phrasing that preserves character personality and dramatic flair.",
+            "review": "Use engaging, crisp film-narrator / movie-recap storytelling cadence with clear dramatic hooks.",
+        }.get(effective, "Use authentic, expressive theatrical film-dubbing dialogue—natural spoken cadence, vivid emotion, zero literal machine-translation stiffness.")
+        return (
+            f"\nCinematic film-dubbing craft ({LANG_NAMES.get(target, target)}): {non_vi_style} "
+            "Preserve speaker consistency with Context, adapt idioms naturally, and keep each line concise enough to fit its spoken duration."
+        )
+
+    style_directives = {
+        "historical": (
+            "Thể loại CỔ TRANG · KIẾM HIỆP · TIÊN HIỆP: dùng văn phong Hán-Việt hào sảng, tao nhã chuẩn phim bộ/TVB; "
+            "xưng hô cổ phong nhất quán (ta–ngươi, tại hạ–các hạ, huynh–đệ, tỷ–muội, sư phụ–đồ nhi, công tử–cô nương, bệ hạ–thần, bổn cung, nô tài, lão phu, tiền bối–vãn bối); "
+            "dịch tên người, môn phái, chức quan, địa danh, cảnh giới & chiêu thức sang Hán-Việt mượt (tuyệt đối không để pinyin hay dịch thô)."
+        ),
+        "modern": (
+            "Thể loại HIỆN ĐẠI · ĐỜI THƯỜNG (phim Hàn/Âu Mỹ/đô thị): thoại tự nhiên 100% như người Việt nói ngoài đời; "
+            "xưng hô tinh tế theo tuổi tác, thân mật hay xung đột (anh–em, cậu–tớ, mày–tao khi gắt/thân, bố/ba–con, sếp–tôi, cô/chú); "
+            "dùng thành ngữ và tiểu từ khẩu ngữ tự nhiên (à, ừ, nhé, nha, đi, thôi, chứ, hả, cơ à, trời ơi, khoan đã)."
+        ),
+        "drama": (
+            "Thể loại KỊCH TÍNH · HÀNH ĐỘNG · TRINH THÁM: câu thoại ngắn, gắt, dứt khoát, giàu sức nặng và ẩn ý (subtext); "
+            "mệnh lệnh sắc bén (Nằm xuống!, Bỏ súng xuống!, Chạy mau!, Đừng hòng!, Coi chừng!); không giải thích dài dòng làm loãng cao trào."
+        ),
+        "anime": (
+            "Thể loại ANIME · HOẠT HÌNH: thoại trẻ trung, giàu năng lượng và biểu cảm mạnh, giữ đúng cá tính từng nhân vật; "
+            "xưng hô hợp vai (tớ–cậu, anh/chị–em, ta–ngươi, đại ca, tiền bối), tên chiêu thức/kỹ năng dịch vang & giàu hình ảnh."
+        ),
+        "review": (
+            "Thể loại THUYẾT MINH · KỂ CHUYỆN · REVIEW PHIM: giọng dẫn chuyện điện ảnh cuốn hút, sắc sảo, súc tích; "
+            "ngắt nhịp rõ ràng bằng dấu phẩy và dấu ba chấm (…) để giọng đọc lên xuống có lực, bỏ từ thừa lặp ý."
+        ),
+    }
+    auto_note = (
+        f" (tự nhận diện sắc thái: {TRANS_STYLES.get(effective, TRANS_STYLES['cinema'])['short']})"
+        if style == "cinema" else ""
+    )
+    style_rule = style_directives.get(effective, style_directives["modern"])
+    return (
+        f"\nPhong cách dịch PHIM ẢNH Tiếng Việt ('vi'){auto_note}:\n"
+        "- Dịch như đạo diễn lồng tiếng & biên dịch phim chiếu rạp: ưu tiên ý ngầm, cảm xúc, nhịp thoại tự nhiên và hồn nhân vật thay vì dịch từng từ (word-by-word).\n"
+        "- CẤM văn dịch máy/văn sách cứng nhắc: KHÔNG viết 'bạn ổn chứ?', 'tôi không thể tin được điều này', 'chúng ta cần phải đi ngay bây giờ', 'một cách nhanh chóng/cẩn thận', 'nghĩ rằng/nói rằng', 'tuy nhiên/vì vậy/may mắn thay' trong thoại đời thường → viết gọn kiểu phim ('cậu/em không sao chứ?', 'thật không thể tin nổi!', 'đi mau thôi!', 'nhanh lên!', 'may mà…').\n"
+        "- Xưng hô NHẤT QUÁN với Context trước đó; KHÔNG lạm dụng cặp 'tôi – bạn' gượng gạo; giữ Hán-Việt chuẩn cho tên/danh hiệu Trung Quốc và giữ tự nhiên cho tên Âu Mỹ/Nhật/Hàn.\n"
+        "- Khớp khẩu hình chặt: ~4.0–4.6 âm tiết Việt/giây đúng độ dài [start, end]; dùng dấu câu giàu cảm xúc ('…' ngắt hồi hộp/ngập ngừng, '!' cao trào/quát, '?' chất vấn, ',' lấy hơi) khớp với tone (angry/sad/whisper/excited/calm/narrator).\n"
+        f"- {style_rule}"
+    )
 
 
 class GeminiError(Exception):
@@ -855,24 +1007,25 @@ def client() -> genai.Client:
     return _client_for_key(key)
 
 
-def _prompt(duration: float, target: str, context: list[dict], title: str | None) -> str:
+def _prompt(
+    duration: float,
+    target: str,
+    context: list[dict],
+    title: str | None,
+    trans_style: str = DEFAULT_TRANS_STYLE,
+) -> str:
     tgt = LANG_NAMES.get(target, target)
-    ctx = "\n".join(f"- {c['text']} => {c['tr']}" for c in context[-6:]) or "(none)"
-    viet = (
-        "\nVietnamese ('vi'): natural, expressive film-dubbing speech (NO stiff literal translation). "
-        "Lip-sync budget: ~4.0–4.6 syllables/sec to match [start, end] tightly. "
-        "Authentic pronouns (ta/ngươi, huynh/đệ, công tử/tiểu thư for historical/anime; anh/em, tôi/cậu for modern); Chinese names in Hán-Việt."
-        if target == "vi" else ""
-    )
-    return f"""Lip-sync film dubbing transcriber & translator. Audio clip: {duration:.2f}s{f' from "{title}"' if title else ''} (may start/end mid-sentence).
+    ctx = "\n".join(f"- {c['text']} => {c['tr']}" for c in context[-8:]) or "(none)"
+    cinema_rules = _build_cinema_rules(target, trans_style, title=title, context=context)
+    return f"""You are a theatrical cinema dubbing director & lip-sync subtitle translator. Audio clip: {duration:.2f}s{f' from "{title}"' if title else ''} (may start/end mid-sentence).
 Rules:
 1. Detect spoken language (Vietnamese name in "language").
 2. Transcribe ONLY spoken dialogue/narration/interjections/whispers/shouts ("is_singing": false).
 3. SKIP ALL singing, song lyrics, OST/background vocals, chorus, humming (omit or mark "is_singing": true). If speech occurs over a song, transcribe ONLY speech. If no speech, return segments: [].
 4. Timestamps [start, end] in [0, {duration:.2f}], accurate to 0.05s (mouth open → close), non-overlapping, chronological. Split pauses >0.35s into 1.0–3.8s clauses (<=12 words).
-5. Translate concisely into lip-synced {tgt} matching [start, end].{viet}
-6. Set speaker gender (male/female/unknown) and tone (normal/calm/excited/angry/sad/whisper/narrator).
-Context:
+5. Translate into expressive, cinematic, lip-synced {tgt} matching [start, end].{cinema_rules}
+6. Set speaker gender (male/female/unknown) and expressive tone (normal/calm/excited/angry/sad/whisper/narrator).
+Context (keep character pronouns, names, and dramatic tone consistent):
 {ctx}"""
 
 
@@ -943,6 +1096,7 @@ async def _gemini_transcribe_translate(
     title: str | None,
     *,
     pcm_stereo: np.ndarray | None = None,
+    trans_style: str = DEFAULT_TRANS_STYLE,
 ) -> dict:
     keys = config.get_gemini_keys()
     if not keys:
@@ -956,8 +1110,9 @@ async def _gemini_transcribe_translate(
     if not audio_mp3:
         return {"language": None, "segments": [], "engine": "gemini"}
 
+    style = normalize_trans_style(trans_style)
     contents = [types.Part.from_bytes(data=audio_mp3, mime_type="audio/mp3"),
-                _prompt(duration, target, context, title)]
+                _prompt(duration, target, context, title, trans_style=style)]
     has_groq = config.has_groq_key() and not groq_in_cooldown()
     # Khi đã gắn Groq dự phòng khoẻ, giới hạn thời gian thử Gemini gọn (~26s) để chuyển mượt sang Groq không giật hình
     max_attempts = min(len(candidates), max(6, len(keys) * 2) if has_groq else max(8, len(keys) * 3))
@@ -975,7 +1130,7 @@ async def _gemini_transcribe_translate(
         if now < _gemini_key_cooldown.get(fp, 0.0) or now < _gemini_model_dead.get((backend, model_name), 0.0) or now < _gemini_pair_cooldown.get((fp, model_name), 0.0):
             continue
         tried += 1
-        gen_cfg = _gemini_gen_config(model_name, temperature=0.22)
+        gen_cfg = _gemini_gen_config(model_name, temperature=0.28)
         req_timeout = min(per_req_cap, max(7.0, deadline - now))
         try:
             resp = await asyncio.wait_for(
@@ -994,6 +1149,8 @@ async def _gemini_transcribe_translate(
                     continue
                 txt = _strip_music_symbols(raw_txt)
                 tr = _strip_music_symbols(raw_tr)
+                if target == "vi":
+                    tr = _clean_cinema_vi(tr, trans_style=style)
                 if not tr or _is_pure_non_speech_label(txt, tr):
                     continue
                 s = dict(s)
@@ -1044,14 +1201,50 @@ _SINGING_TAG_MARKERS = (
 
 
 def _strip_music_symbols(text: str) -> str:
-    import re
     t = re.sub(r"[♪♫🎵🎶🎤🎧]+", " ", str(text or ""))
     t = re.sub(r"\s+", " ", t).strip()
     return t
 
 
+_CINEMA_VI_LIGHT_RULES: tuple[tuple[str, str], ...] = (
+    (r"\bthậm chí còn không thể\b", "còn chẳng"),
+    (r"\bthậm chí không thể\b", "còn chẳng"),
+    (r"\bthậm chí còn không\b", "còn chẳng"),
+    (r"\bmột cách nhanh chóng\b", "thật nhanh"),
+    (r"\bmột cách cẩn thận\b", "cẩn thận"),
+    (r"\bmột cách dễ dàng\b", "dễ dàng"),
+    (r"\bmột cách tự nhiên\b", "tự nhiên"),
+    (r"\bmột cách nhẹ nhàng\b", "nhẹ nhàng"),
+    (r"\bmột cách im lặng\b", "lặng lẽ"),
+    (r"\bmột cách lặng lẽ\b", "lặng lẽ"),
+    (r"\bmột cách nghiêm túc\b", "nghiêm túc"),
+    (r"\b(nghĩ|nói|biết|thấy|tưởng|nghe|sợ|tin)\s+rằng(?=\s+\S)", r"\1"),
+)
+
+
+def _clean_cinema_vi(text: str, *, trans_style: str = DEFAULT_TRANS_STYLE) -> str:
+    """Chuẩn hoá nhẹ câu thoại Tiếng Việt từ AI sang nhịp phụ đề & lồng tiếng phim ảnh tự nhiên."""
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    # Gỡ dấu ngoặc kép thừa bọc nguyên cả câu thoại đơn
+    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"' and s.count('"') == 2) or (s[0] == "“" and s[-1] == "”" and s.count("“") == 1)):
+        s = s[1:-1].strip()
+    # Chuẩn hoá dấu ba chấm & dấu câu điện ảnh để giọng đọc TTS ngắt hơi mượt
+    s = re.sub(r"\.{3,}", "…", s)
+    s = re.sub(r"\s+([,.;:!?…])", r"\1", s)
+    s = re.sub(r"!{2,}", "!", s)
+    s = re.sub(r"\?{2,}", "?", s)
+    s = re.sub(r"([,;:])(?=[^\s\d])", r"\1 ", s)
+    # Khử nhẹ vài cụm dịch máy cứng nếu mô hình nhỏ lỡ dùng
+    if normalize_trans_style(trans_style) != "review":
+        for pat, rep in _CINEMA_VI_LIGHT_RULES:
+            s = re.sub(pat, rep, s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
 def _is_pure_non_speech_label(txt: str, tr: str) -> bool:
-    import re
     for raw in (tr, txt):
         cleaned = re.sub(r"^[\[\(\{<«\"'*\-\s]+|[\]\)\}>»\"'*\-\s.!?,;:]+$", "", (raw or "").strip()).lower()
         if cleaned and cleaned in _NON_SPEECH_EXACT:
@@ -1082,6 +1275,8 @@ async def transcribe_translate_youtube_chunk(
     target: str,
     context: list[dict],
     title: str | None,
+    *,
+    trans_style: str = DEFAULT_TRANS_STYLE,
 ) -> dict:
     """Dịch trực tiếp một đoạn video YouTube [start_s, end_s] bằng Google Gemini Native YouTube API
     (tự động xoay vòng nhiều khoá Gemini, tự chờ ngắn khi cooldown sắp hết).
@@ -1100,22 +1295,19 @@ async def transcribe_translate_youtube_chunk(
     if not candidates:
         raise GeminiError("Tất cả khoá & mô hình Gemini hiện đang nghỉ hạn mức tạm thời.")
 
+    style = normalize_trans_style(trans_style)
     tgt = LANG_NAMES.get(target, target)
-    ctx = "\n".join(f"- {c['text']} => {c['tr']}" for c in context[-6:]) or "(none)"
-    viet = (
-        "\nVietnamese ('vi'): natural, expressive film-dubbing speech. "
-        "Lip-sync budget: ~4.0–4.6 syllables/sec matching [start, end] tightly; Chinese names in Hán-Việt."
-        if target == "vi" else ""
-    )
-    prompt = f"""Lip-sync film dubbing transcriber & translator for this {dur:.1f}s YouTube clip ({start_s:.1f}s–{end_s:.1f}s{f' of "{title}"' if title else ''}).
+    ctx = "\n".join(f"- {c['text']} => {c['tr']}" for c in context[-8:]) or "(none)"
+    cinema_rules = _build_cinema_rules(target, style, title=title, context=context)
+    prompt = f"""You are a theatrical cinema dubbing director & lip-sync subtitle translator for this {dur:.1f}s YouTube clip ({start_s:.1f}s–{end_s:.1f}s{f' of "{title}"' if title else ''}).
 Rules:
 1. Detect spoken language (Vietnamese name in "language").
 2. Transcribe ONLY spoken dialogue/narration ("is_singing": false).
 3. SKIP ALL singing, song lyrics, OST/background vocals, chorus, humming (omit or mark "is_singing": true). If speech occurs over music, transcribe ONLY speech. If no speech, return segments: [].
 4. Timestamps [start, end] RELATIVE to clip start (0.0 to {dur:.1f}), accurate to 0.05s (mouth open → close), non-overlapping, chronological. Split pauses >0.35s into 1.0–4.0s clauses.
-5. Translate concisely into lip-synced {tgt} matching [start, end].{viet}
-6. Set speaker gender (male/female/unknown) and tone (normal/calm/excited/angry/sad/whisper/narrator).
-Context:
+5. Translate into expressive, cinematic, lip-synced {tgt} matching [start, end].{cinema_rules}
+6. Set speaker gender (male/female/unknown) and expressive tone (normal/calm/excited/angry/sad/whisper/narrator).
+Context (keep character pronouns, names, and dramatic tone consistent):
 {ctx}"""
 
     part = types.Part(
@@ -1139,7 +1331,7 @@ Context:
         if now < _gemini_key_cooldown.get(fp, 0.0) or now < _gemini_model_dead.get((backend, model_name), 0.0) or now < _gemini_pair_cooldown.get((fp, model_name), 0.0):
             continue
         tried += 1
-        gen_cfg = _gemini_gen_config(model_name, temperature=0.2)
+        gen_cfg = _gemini_gen_config(model_name, temperature=0.28)
         req_timeout = min(40.0, max(10.0, deadline - now))
 
         try:
@@ -1168,6 +1360,8 @@ Context:
                     continue
                 txt = _strip_music_symbols(raw_txt)
                 tr = _strip_music_symbols(raw_tr)
+                if target == "vi":
+                    tr = _clean_cinema_vi(tr, trans_style=style)
                 if not tr or tr.lower() == target.lower() or tr.lower() == LANG_NAMES.get(target, "").lower():
                     continue
                 if _is_pure_non_speech_label(txt, tr):
@@ -1662,12 +1856,20 @@ def _preprocess_source_for_mt(text: str) -> str:
     return t
 
 
-def _polish_vi_dub(tr: str, src_text: str, is_historical: bool) -> str:
-    """Biên tập nhẹ câu dịch máy sang văn phong nói thuyết minh tiếng Việt uyển chuyển, có nhịp thở tự nhiên."""
-    import re
+def _polish_vi_dub(
+    tr: str,
+    src_text: str,
+    is_historical: bool = False,
+    *,
+    trans_style: str = DEFAULT_TRANS_STYLE,
+) -> str:
+    """Biên tập câu dịch máy sang văn phong thoại phim ảnh & thuyết minh tiếng Việt uyển chuyển, có nhịp thở tự nhiên."""
     s = (tr or "").strip()
     if not s:
         return s
+
+    style = normalize_trans_style(trans_style)
+    hist_mode = bool(is_historical) or style == "historical"
 
     replacements = [
         (r"\bthậm chí còn không thể\b", "còn chẳng"),
@@ -1676,11 +1878,32 @@ def _polish_vi_dub(tr: str, src_text: str, is_historical: bool) -> str:
         (r"\bkhông thể chữa khỏi\b", "không chữa nổi"),
         (r"\bdu hành xuyên thời gian\b", "xuyên không"),
         (r"\btrước khi du hành thời gian\b", "trước lúc xuyên không"),
+        (r"\bTôi không thể tin được\b", "Thật không thể tin nổi"),
+        (r"\btôi không thể tin được\b", "thật không thể tin nổi"),
+        (r"\bBạn có ổn không\?", "Cậu không sao chứ?"),
+        (r"\bbạn có ổn không\?", "cậu không sao chứ?"),
+        (r"\bBạn ổn chứ\?", "Cậu không sao chứ?"),
+        (r"\bbạn ổn chứ\?", "cậu không sao chứ?"),
+        (r"\bChúng ta cần phải đi ngay bây giờ\b", "Đi mau thôi"),
+        (r"\bchúng ta cần phải đi ngay bây giờ\b", "đi mau thôi"),
+        (r"\bChúng ta phải đi ngay bây giờ\b", "Đi mau thôi"),
+        (r"\bChúng ta cần phải đi\b", "Ta đi thôi" if hist_mode else "Đi thôi nào"),
+        (r"\bChuyện gì đang xảy ra vậy\?", "Chuyện gì thế này?"),
+        (r"\bchuyện gì đang xảy ra vậy\?", "chuyện gì thế này?"),
+        (r"\bBạn đang làm cái gì vậy\?", "Cậu đang làm gì thế?"),
+        (r"\bĐợi một chút\b", "Khoan đã"),
+        (r"\bđợi một chút\b", "khoan đã"),
+        (r"\bChờ một chút\b", "Khoan đã"),
+        (r"\bchờ một chút\b", "khoan đã"),
         (r"\bMay mắn thay,\s*", "May mà "),
+        (r"\bThật không may,\s*", "Tiếc là "),
+        (r"\bTrên thực tế,\s*", "Thật ra thì "),
+        (r"\bThực tế là,\s*", "Thật ra "),
         (r"\bTuy nhiên,\s*", "Thế nhưng, "),
         (r"\bVì vậy,\s*", "Nên là "),
         (r"\bDo đó,\s*", "Bởi thế, "),
         (r"\bNói cách khác,\s*", "Nói thẳng ra, "),
+        (r"\bkhông còn nghi ngờ gì nữa\b", "chắc chắn rồi"),
         (r"\bDù sao thì tất cả chúng ta đều\b", "Đằng nào chúng ta cũng"),
         (r"\bsố tiền của ngày cuối cùng\b", "tiền công ngày cuối"),
         (r"\bbạn có nghĩ rằng\b", "cậu tưởng"),
@@ -1693,7 +1916,8 @@ def _polish_vi_dub(tr: str, src_text: str, is_historical: bool) -> str:
         (r"\bmột cách dễ dàng\b", "dễ dàng"),
         (r"\bmột cách tự nhiên\b", "tự nhiên"),
         (r"\bmột cách nhẹ nhàng\b", "nhẹ nhàng"),
-        (r"\b(nghĩ|nói|biết|thấy|tưởng|nghe|sợ|tin)\s+rằng\b", r"\1"),
+        (r"\bmột cách im lặng\b", "lặng lẽ"),
+        (r"\b(nghĩ|nói|biết|thấy|tưởng|nghe|sợ|tin)\s+rằng(?=\s+\S)", r"\1"),
     ]
     for pat, rep in replacements:
         s = re.sub(pat, rep, s, flags=re.IGNORECASE if pat[2:3].islower() else 0)
@@ -1702,18 +1926,21 @@ def _polish_vi_dub(tr: str, src_text: str, is_historical: bool) -> str:
         s = re.sub(r"\btôi\b", "lão tử", s)
         s = re.sub(r"\bTôi\b", "Lão tử", s)
 
-    if is_historical:
+    if hist_mode and style != "review":
         s = re.sub(r"(?<!người )(?<!kết )(?<!tình )\bbạn\b(?! bè)(?! hữu)(?! đồng hành)", "ngươi", s)
-        s = re.sub(r"^Bạn\b(?! bè)", "Ngươi", s)
-        s = re.sub(r"([.?!…]\s+)Bạn\b(?! bè)", r"\1Ngươi", s)
+        s = re.sub(r"^Bạn\b(?! bè)(?! hữu)", "Ngươi", s)
+        s = re.sub(r"([.?!…]\s+)Bạn\b(?! bè)(?! hữu)", r"\1Ngươi", s)
+        s = re.sub(r"^Cậu\b", "Ngươi", s)
+        s = re.sub(r"\bcậu\b", "ngươi", s)
+        s = re.sub(r"^Cảm ơn\b", "Đa tạ", s)
+        s = re.sub(r"\bcảm ơn\b", "đa tạ", s)
 
-    # Nếu câu dịch dài > 14 từ mà chưa có dấu phẩy ngắt hơi, thêm dấu phẩy mềm trước liên từ nói để TTS đọc đỡ cứng
+    # Nếu câu dịch dài >= 14 từ mà chưa có dấu phẩy ngắt hơi, thêm dấu phẩy mềm trước liên từ nói để TTS đọc đỡ cứng
     words = s.split()
     if len(words) >= 14 and "," not in s and ";" not in s and "…" not in s:
         s = re.sub(r"\s+(nhưng|nên|mà|rồi|vì|khi|nếu|tuy)\s+", r", \1 ", s, count=1)
 
-    s = re.sub(r"\s+", " ", s).strip()
-    return s
+    return _clean_cinema_vi(s, trans_style=style)
 
 
 async def _free_translate_lines(
@@ -1721,6 +1948,7 @@ async def _free_translate_lines(
     target: str,
     *,
     is_historical: bool = False,
+    trans_style: str = DEFAULT_TRANS_STYLE,
 ) -> list[str]:
     if not texts:
         return []
@@ -1750,7 +1978,7 @@ async def _free_translate_lines(
             raw_out.append((pi[0] if isinstance(pi, list) else str(pi)).strip())
 
     if target == "vi":
-        return [_polish_vi_dub(tr, src, is_historical) for tr, src in zip(raw_out, texts)]
+        return [_polish_vi_dub(tr, src, is_historical, trans_style=trans_style) for tr, src in zip(raw_out, texts)]
     return raw_out
 
 
@@ -1761,6 +1989,8 @@ async def _whisper_transcribe_translate(
     target: str,
     context: list[dict] | None = None,
     title: str | None = None,
+    *,
+    trans_style: str = DEFAULT_TRANS_STYLE,
 ) -> dict:
     if pcm_stereo is None and audio_mp3:
         from . import media
@@ -1770,9 +2000,10 @@ async def _whisper_transcribe_translate(
     if not items:
         return {"language": lang_label, "segments": [], "engine": "whisper"}
 
-    corpus = " ".join([title or ""] + [c.get("text", "") for c in (context or [])] + [it["text"] for it in items])
-    is_hist = any(m in corpus for m in _HIST_MARKERS)
-    trs = await _free_translate_lines([it["text"] for it in items], target, is_historical=is_hist)
+    style = normalize_trans_style(trans_style)
+    sample = " ".join(it["text"] for it in items)
+    is_hist = style == "historical" or (style == "cinema" and _detect_cinematic_genre(title, context, sample) == "historical")
+    trs = await _free_translate_lines([it["text"] for it in items], target, is_historical=is_hist, trans_style=style)
     for it, tr in zip(items, trs):
         it["translation"] = tr or it["text"]
     with _pool_lock:
@@ -2049,26 +2280,25 @@ async def _groq_llm_translate(
     title: str | None,
     *,
     is_historical: bool = False,
+    trans_style: str = DEFAULT_TRANS_STYLE,
 ) -> tuple[list[dict], str]:
-    """Bước 2 của Groq dự phòng: dịch lời thoại thuyết minh khớp khẩu hình bằng Groq LLM (tự xoay nhiều khoá/mô hình,
+    """Bước 2 của Groq dự phòng: dịch lời thoại phim ảnh khớp khẩu hình bằng Groq LLM (tự xoay nhiều khoá/mô hình,
     tự xử lý lỗi json_validate_failed và dự phòng tiếp sang Google Translate + biên tập khẩu ngữ Việt để không rớt đoạn!).
     """
     if not items:
         return [], ""
 
+    style = normalize_trans_style(trans_style)
+    sample_text = " ".join(str(it.get("text") or "") for it in items)
     tgt = LANG_NAMES.get(target, target)
-    ctx = "\n".join(f"- {c['text']} => {c['tr']}" for c in (context or [])[-6:]) or "(none)"
-    viet_rule = (
-        " For Vietnamese ('vi'): natural film-dubbing speech (NO stiff literal phrasing), ~4.0–4.6 syllables/sec matching each item's dur; "
-        "authentic pronouns (ta/ngươi, huynh/đệ, công tử/tiểu thư for historical/anime; anh/em, tôi/cậu for modern); Chinese names in Hán-Việt."
-        if target == "vi" else ""
-    )
+    ctx = "\n".join(f"- {c['text']} => {c['tr']}" for c in (context or [])[-8:]) or "(none)"
+    cinema_rules = _build_cinema_rules(target, style, title=title, context=context, sample_text=sample_text)
     payload_items = [
         {"id": idx, "dur": round(max(0.3, float(it["end"]) - float(it["start"])), 2), "text": it["text"]}
         for idx, it in enumerate(items)
     ]
     sys_msg = (
-        f"You are a lip-sync film dubbing translator into {tgt}.{viet_rule} "
+        f"You are a theatrical cinema dubbing director & lip-sync film translator into {tgt}.{cinema_rules}\n"
         "Return ONLY valid JSON with key 'items': an array of objects {id, translation, tone, gender, is_singing}. "
         "tone must be one of: normal, calm, excited, angry, sad, whisper, narrator. "
         "gender must be one of: male, female, unknown. "
@@ -2076,8 +2306,8 @@ async def _groq_llm_translate(
     )
     user_msg = (
         f"Title: {title or '(unknown)'}\n"
-        f"Recent dialogue context:\n{ctx}\n\n"
-        f"Translate these {len(payload_items)} dialogue lines concisely to match each dur (seconds):\n"
+        f"Recent dialogue context (keep character pronouns, names, and dramatic tone consistent):\n{ctx}\n\n"
+        f"Translate these {len(payload_items)} dialogue lines into expressive, cinematic, lip-synced {tgt} matching each dur (seconds):\n"
         f"{json.dumps(payload_items, ensure_ascii=False)}"
     )
 
@@ -2106,7 +2336,7 @@ async def _groq_llm_translate(
                 {"role": "system", "content": sys_msg},
                 {"role": "user", "content": user_msg},
             ],
-            "temperature": 0.2,
+            "temperature": 0.26,
         }
         try:
             r = await hc.post(
@@ -2165,7 +2395,12 @@ async def _groq_llm_translate(
     mt_fill: dict[int, str] = {}
     if missing_indices:
         try:
-            mt_trs = await _free_translate_lines([items[idx]["text"] for idx in missing_indices], target, is_historical=is_historical)
+            mt_trs = await _free_translate_lines(
+                [items[idx]["text"] for idx in missing_indices],
+                target,
+                is_historical=is_historical or style == "historical",
+                trans_style=style,
+            )
             for idx, tr in zip(missing_indices, mt_trs):
                 mt_fill[idx] = tr
         except Exception as e:
@@ -2179,6 +2414,8 @@ async def _groq_llm_translate(
         if _is_singing_or_non_speech(it["text"], raw_tr, bool(row.get("is_singing"))):
             continue
         tr = _strip_music_symbols(raw_tr)
+        if target == "vi":
+            tr = _clean_cinema_vi(tr, trans_style=style)
         if not tr or _is_pure_non_speech_label(it["text"], tr):
             continue
         out_it = dict(it)
@@ -2200,6 +2437,8 @@ async def _groq_transcribe_translate(
     target: str,
     context: list[dict] | None = None,
     title: str | None = None,
+    *,
+    trans_style: str = DEFAULT_TRANS_STYLE,
 ) -> dict:
     """Động cơ dự phòng Groq Cloud (Whisper Large V3 Turbo + Llama 3.3 70B): nhanh, sắc nét, 0 MB RAM cục bộ."""
     prev_prompt = " ".join(c.get("text", "") for c in (context or [])[-2:])
@@ -2219,9 +2458,12 @@ async def _groq_transcribe_translate(
             "engine_detail": f"{slot_pfx} · {w_model or config.get_groq_whisper_model()}",
         }
 
-    corpus = " ".join([title or ""] + [c.get("text", "") for c in (context or [])] + [it["text"] for it in items])
-    is_hist = any(m in corpus for m in _HIST_MARKERS)
-    final_items, llm_model = await _groq_llm_translate(items, target, context, title, is_historical=is_hist)
+    style = normalize_trans_style(trans_style)
+    sample = " ".join(it["text"] for it in items)
+    is_hist = style == "historical" or (style == "cinema" and _detect_cinematic_genre(title, context, sample) == "historical")
+    final_items, llm_model = await _groq_llm_translate(
+        items, target, context, title, is_historical=is_hist, trans_style=style
+    )
     model_desc = f"{w_model}+{llm_model}" if llm_model else (w_model or "groq")
     with _pool_lock:
         _ai_stats["last_engine"] = "groq"
@@ -2236,10 +2478,17 @@ async def _groq_transcribe_translate(
     }
 
 
-async def transcribe_translate(audio_mp3: bytes, duration: float, target: str,
-                               context: list[dict], title: str | None,
-                               engine: str = "auto",
-                               pcm_stereo: np.ndarray | None = None) -> dict:
+async def transcribe_translate(
+    audio_mp3: bytes,
+    duration: float,
+    target: str,
+    context: list[dict],
+    title: str | None,
+    engine: str = "auto",
+    pcm_stereo: np.ndarray | None = None,
+    trans_style: str = DEFAULT_TRANS_STYLE,
+) -> dict:
+    style = normalize_trans_style(trans_style)
     has_gemini = bool(config.get_gemini_keys())
     has_groq = config.has_groq_key()
     # Trên Render Free 512MB: tuyệt đối KHÔNG tự nạp Whisper cục bộ (~290MB RAM) khi còn Gemini/Groq đám mây (0 MB RAM)!
@@ -2248,13 +2497,19 @@ async def transcribe_translate(audio_mp3: bytes, duration: float, target: str,
     if engine == "free":
         if not whisper_available():
             raise GeminiError("Máy chủ chưa cài faster-whisper cho chế độ ngoại tuyến.")
-        return await _whisper_transcribe_translate(audio_mp3, pcm_stereo, duration, target, context, title)
+        return await _whisper_transcribe_translate(
+            audio_mp3, pcm_stereo, duration, target, context, title, trans_style=style
+        )
 
     if engine == "groq":
-        return await _groq_transcribe_translate(audio_mp3, pcm_stereo, duration, target, context, title)
+        return await _groq_transcribe_translate(
+            audio_mp3, pcm_stereo, duration, target, context, title, trans_style=style
+        )
 
     if engine == "gemini":
-        return await _gemini_transcribe_translate(audio_mp3, duration, target, context, title, pcm_stereo=pcm_stereo)
+        return await _gemini_transcribe_translate(
+            audio_mp3, duration, target, context, title, pcm_stereo=pcm_stereo, trans_style=style
+        )
 
     # Chế độ tự động (auto):
     # 1) Xoay vòng toàn bộ khoá Gemini -> 2) Tự động dự phòng mượt sang Groq Cloud (Whisper + LLM)
@@ -2264,7 +2519,7 @@ async def transcribe_translate(audio_mp3: bytes, duration: float, target: str,
         if has_gemini and not gemini_in_cooldown():
             try:
                 return await _gemini_transcribe_translate(
-                    audio_mp3, duration, target, context, title, pcm_stereo=pcm_stereo
+                    audio_mp3, duration, target, context, title, pcm_stereo=pcm_stereo, trans_style=style
                 ), None
             except Exception as e:
                 last_err = e
@@ -2275,7 +2530,9 @@ async def transcribe_translate(audio_mp3: bytes, duration: float, target: str,
                         _ai_stats["last_failover_at"] = time.time()
                     log.warning("Gemini hết hạn mức/lỗi (%s) → tự động dự phòng sang Groq AI (Whisper + LLM)", e)
                     try:
-                        return await _groq_transcribe_translate(audio_mp3, pcm_stereo, duration, target, context, title), None
+                        return await _groq_transcribe_translate(
+                            audio_mp3, pcm_stereo, duration, target, context, title, trans_style=style
+                        ), None
                     except Exception as ge:
                         log.warning("Groq dự phòng cũng gặp lỗi (%s)", ge)
                         last_err = ge
@@ -2289,7 +2546,9 @@ async def transcribe_translate(audio_mp3: bytes, duration: float, target: str,
                     _ai_stats["last_failover_reason"] = "Toàn bộ khoá Gemini đang trong cooldown"
                     _ai_stats["last_failover_at"] = time.time()
             try:
-                return await _groq_transcribe_translate(audio_mp3, pcm_stereo, duration, target, context, title), None
+                return await _groq_transcribe_translate(
+                    audio_mp3, pcm_stereo, duration, target, context, title, trans_style=style
+                ), None
             except Exception as ge:
                 log.warning("Groq gặp lỗi (%s)", ge)
                 last_err = ge
@@ -2317,7 +2576,9 @@ async def transcribe_translate(audio_mp3: bytes, duration: float, target: str,
     if allow_whisper_fallback:
         if last_err is not None:
             log.warning("Đám mây Gemini/Groq tạm lỗi (%s) → tự động chuyển sang Whisper dự phòng", last_err)
-        return await _whisper_transcribe_translate(audio_mp3, pcm_stereo, duration, target, context, title)
+        return await _whisper_transcribe_translate(
+            audio_mp3, pcm_stereo, duration, target, context, title, trans_style=style
+        )
 
     if last_err is not None:
         raise last_err
@@ -2328,16 +2589,44 @@ async def transcribe_translate(audio_mp3: bytes, duration: float, target: str,
     raise GeminiError("Chưa cấu hình GEMINI_API_KEY / GROQ_API_KEY và máy chủ chưa cài faster-whisper.")
 
 
-_TITLE_CACHE: dict[tuple[str, str], str | None] = {}
+_TITLE_CACHE: dict[tuple[str, str, str], str | None] = {}
 
 
-async def translate_title(title: str | None, target: str = "vi") -> str | None:
-    """Dịch nhanh tiêu đề video gốc sang tiếng Việt (hoặc ngôn ngữ đích) để hiển thị ngay bên cạnh tiêu đề gốc."""
+def _polish_cinema_title(tr: str, raw: str = "", trans_style: str = DEFAULT_TRANS_STYLE) -> str:
+    """Chỉnh nhẹ tiêu đề phim tiếng Việt sang sắc thái rạp chiếu tự nhiên (xuyên không, trùng sinh, tu tiên…)."""
+    s = (tr or "").strip()
+    if not s:
+        return ""
+    title_rules = (
+        (r"\bdu hành xuyên thời gian\b", "Xuyên Không"),
+        (r"\bdu hành thời gian\b", "Xuyên Không"),
+        (r"\btu luyện bất tử\b", "Tu Tiên"),
+        (r"\bcon đường bất tử\b", "Tu Tiên"),
+        (r"\btái sinh thành\b", "Trùng Sinh Thành"),
+        (r"\bđược tái sinh\b", "Trùng Sinh"),
+        (r"\bchương trình chính thức\b", "Bản Chính Thức"),
+        (r"\bđoạn giới thiệu chính thức\b", "Trailer Chính Thức"),
+        (r"\bđoạn giới thiệu\b", "Trailer"),
+    )
+    for pat, rep in title_rules:
+        s = re.sub(pat, rep, s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+([,:;!?])", r"\1", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+async def translate_title(
+    title: str | None,
+    target: str = "vi",
+    trans_style: str = DEFAULT_TRANS_STYLE,
+) -> str | None:
+    """Dịch nhanh tiêu đề phim/video sang tiếng Việt phong cách phim ảnh (hoặc ngôn ngữ đích)."""
     raw = (title or "").strip()
     if not raw or len(raw) < 2 or raw.lower().startswith(("http://", "https://")) or raw == "Đang lấy thông tin…":
         return None
+    style = normalize_trans_style(trans_style)
     tl = "zh-CN" if target == "zh" else (target or "vi")
-    key = (raw, tl)
+    key = (raw, tl, style)
     if key in _TITLE_CACHE:
         return _TITLE_CACHE[key]
     try:
@@ -2352,6 +2641,8 @@ async def translate_title(title: str | None, target: str = "vi") -> str | None:
         data = r.json()
         src_lang = str(data[2] or "").lower() if len(data) > 2 else ""
         tr = "".join(seg[0] for seg in (data[0] or []) if seg and seg[0]).strip()
+        if target == "vi" and tr:
+            tr = _polish_cinema_title(tr, raw, trans_style=style)
         if not tr or src_lang == tl.lower() or tr.lower().strip(" .!?") == raw.lower().strip(" .!?"):
             res = None
         else:

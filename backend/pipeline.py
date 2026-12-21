@@ -39,6 +39,7 @@ class JobOptions:
     ai_voice: str = "ai_review"
     dub_style: str = "natural"    # natural | cinema | lively
     dub_speed: float = 1.0        # tốc độ giọng đọc thuyết minh (0.75x – 1.50x)
+    trans_style: str = "cinema"   # cinema | historical | modern | drama | anime | review
 
     def normalize(self) -> "JobOptions":
         if self.target_lang not in tts.VOICES:
@@ -57,6 +58,7 @@ class JobOptions:
             self.ai_voice = "ai_review"
         if self.dub_style not in tts.DUB_STYLES:
             self.dub_style = "natural"
+        self.trans_style = translator.normalize_trans_style(self.trans_style)
         try:
             self.dub_speed = round(min(1.50, max(0.75, float(self.dub_speed))), 2)
         except Exception:
@@ -543,6 +545,7 @@ class Job:
                         self.opts.target_lang,
                         list(self.context),
                         self.info.get("title"),
+                        trans_style=self.opts.trans_style,
                     )
                     if res.get("language"):
                         self.language = res["language"]
@@ -612,7 +615,7 @@ class Job:
         if not raw_title or self.info.get("title_tr") or self._title_tr_started:
             return
         self._title_tr_started = True
-        tr = await translator.translate_title(raw_title, self.opts.target_lang)
+        tr = await translator.translate_title(raw_title, self.opts.target_lang, trans_style=self.opts.trans_style)
         if tr:
             self.info["title_tr"] = tr
             self.save_snapshot()
@@ -1333,6 +1336,7 @@ class Job:
             res = await translator.transcribe_translate(
                 mp3 if need_ai_mp3 else b"", dur, opts_snap.target_lang, list(self.context),
                 self.info.get("title"), engine=opts_snap.engine, pcm_stereo=audio,
+                trans_style=opts_snap.trans_style,
             )
         mp3 = b""
 
