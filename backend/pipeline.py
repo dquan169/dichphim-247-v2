@@ -1287,17 +1287,22 @@ class Job:
                 except Exception as first_err:
                     if self.stopped or self.paused:
                         raise
+                    err_low = str(first_err).lower()
                     wait_s, _ = translator.earliest_recovery_wait(
                         include_gemini=bool(config.get_gemini_keys()),
                         include_groq=config.has_groq_key(),
                     )
-                    retry_sleep = min(22.0, max(3.0, (wait_s + 0.5) if (wait_s and wait_s > 0) else 5.0))
-                    self.log(f"Đoạn {i + 1}: tạm thử lại sau {retry_sleep:.0f}s ({str(first_err)[:90]})")
-                    await asyncio.sleep(retry_sleep)
-                    if self.stopped:
-                        return
-                    await self._pause_event.wait()
-                    n_lines = await self._process_inner(seg, raw, out)
+                    # Chỉ thử lại nhanh khi còn key sẵn sàng (wait_s == 0) hoặc sắp thoát cooldown ngắn (<= 10s)
+                    if wait_s is not None and wait_s <= 10.0 and "nghỉ hạn mức" not in err_low:
+                        retry_sleep = max(1.5, min(10.0, wait_s + 0.5))
+                        self.log(f"Đoạn {i + 1}: thử lại nhanh sau {retry_sleep:.0f}s ({str(first_err)[:180]})")
+                        await asyncio.sleep(retry_sleep)
+                        if self.stopped:
+                            return
+                        await self._pause_event.wait()
+                        n_lines = await self._process_inner(seg, raw, out)
+                    else:
+                        raise
                 seg["status"] = "done"
                 self._consecutive_ai_fails = 0
                 if self.warning and n_lines > 0:
@@ -1310,8 +1315,8 @@ class Job:
                 seg["has_embedded_bg"] = True
                 self._consecutive_ai_fails += 1
                 err_msg = str(e).strip() or e.__class__.__name__
-                self.warning = err_msg
-                self.log(f"Đoạn {i + 1}: lỗi ({err_msg[:140]}) → giữ âm thanh gốc")
+                self.warning = err_msg[:220]
+                self.log(f"Đoạn {i + 1}: lỗi ({err_msg[:200]}) → giữ âm thanh gốc")
                 shutil.copyfile(raw, out)
                 if self._consecutive_ai_fails >= 3 and not self.stopped and not self.paused:
                     self.warning = (

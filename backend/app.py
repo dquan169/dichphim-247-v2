@@ -39,7 +39,7 @@ def _prune_jobs_and_memory(trim_heap: bool = True) -> None:
     cutoff = now - config.JOB_TTL_HOURS * 3600
 
     # 1. Xả mô hình Whisper nếu nhàn rỗi (thu hồi ~240MB RAM)
-    translator.unload_whisper_if_idle(60.0 if config._IS_RENDER else 300.0)
+    translator.unload_whisper_if_idle(30.0 if config._IS_RENDER else 300.0)
 
     # 2. Giữ giới hạn số phiên không hoạt động trong RAM (vẫn khôi phục từ đĩa nếu người dùng mở lại)
     inactive = [j for j in JOBS.values() if not j.active]
@@ -334,6 +334,19 @@ async def health():
         "groq_ready_keys": pool["groq_ready_keys"],
         "groq_in_cooldown": pool["groq_in_cooldown"],
         "active_ai_engine": pool["active_engine_hint"],
+        "ai_diag": {
+            "last_engine": pool.get("last_engine"),
+            "last_model": pool.get("last_model"),
+            "gemini_ok": pool.get("gemini_ok", 0),
+            "groq_ok": pool.get("groq_ok", 0),
+            "whisper_ok": pool.get("whisper_ok", 0),
+            "whisper_loaded": pool.get("whisper_loaded", False),
+            "gemini_surfaces": pool.get("gemini_surfaces") or {},
+            "gemini_dead_models": pool.get("gemini_dead_models") or [],
+            "last_failover_reason": pool.get("last_failover_reason"),
+            "sample_gemini_error": pool.get("sample_gemini_error"),
+            "sample_groq_error": pool.get("sample_groq_error"),
+        },
         "byteplus_tts": pub["has_byteplus_tts"],
         "whisper": translator.whisper_available(),
         "demucs": separation.available(),

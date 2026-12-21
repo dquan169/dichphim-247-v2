@@ -279,13 +279,14 @@ def build_segmenter_cmd(
     seek_sec = max(0.0, float(start_at or 0.0)) if not is_live else 0.0
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin"]
     if config._IS_RENDER:
-        cmd += ["-probesize", "2000000", "-analyzeduration", "2000000"]
+        cmd += ["-probesize", "1000000", "-analyzeduration", "1000000"]
     v_idx = a_idx = None
     for i, s in enumerate(streams):
         is_http = s["url"].startswith(("http://", "https://"))
         if is_http:
             # Chỉ giữ các header xác thực media (User-Agent, Referer, Cookie, Origin, Authorization),
             # bỏ Sec-Fetch-Mode: navigate gây lỗi 403 trên CDN Bilibili
+            cmd += ["-rw_timeout", "12000000", "-fflags", "+discardcorrupt"]
             cmd += _ffmpeg_http_header_args(s.get("headers"), include_accept=False)
             if "m3u8" not in (s.get("protocol") or ""):
                 cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
@@ -1035,7 +1036,7 @@ def _pyav_encode_mp3_sync(
         os_ = oc.add_stream("libmp3lame", rate=out_sr)
         os_.layout = out_layout
         os_.bit_rate = br
-        os_.options = {"compression_level": "7"}
+        os_.options = {"compression_level": "9"}
         step = 4608
         for off in range(0, total_samples, step):
             cnt = min(step, total_samples - off)
