@@ -159,17 +159,22 @@ def _key_fingerprint(key: str) -> str:
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
 
 
-_GEMINI_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
+def is_vertex_express_key(key: str | None) -> bool:
+    """Nhận diện khoá Google Vertex AI Express Mode (tiền tố 'AQ.') để tự động gọi qua vertexai=True."""
+    return str(key or "").strip().startswith("AQ.")
+
+
+_GEMINI_KEY_RE = re.compile(r"(?:\bAIza[0-9A-Za-z_-]{20,}\b|\bAQ\.[0-9A-Za-z_-]{20,}\b)")
 _GROQ_KEY_RE = re.compile(r"\bgsk_[0-9A-Za-z_-]{20,}\b")
 
 
 def _extract_provider_tokens(text: str, provider: str | None) -> list[str]:
-    """Trích xuất API key sạch từ văn bản người dùng dán (hỗ trợ KEY=VALUE, đánh số, dấu gạch đầu dòng, ghi chú #)."""
+    """Trích xuất API key sạch từ văn bản người dùng dán (hỗ trợ KEY=VALUE, đánh số '1 AQ...' / '1. AIza...', dấu gạch đầu dòng, ghi chú #)."""
     s = str(text or "")
     if not s.strip():
         return []
 
-    # Nếu dán kèm nhãn như "GEMINI_API_KEY_1=AIza..." hoặc "1. gsk_..." thì lọc đúng định dạng key chuẩn trước
+    # Nếu dán kèm nhãn như "GEMINI_API_KEY_1=AIza...", "1 AQ...." hoặc "1 gsk_..." thì lọc đúng định dạng key chuẩn trước
     if provider == "gemini":
         matched = _GEMINI_KEY_RE.findall(s)
         if matched:
@@ -188,14 +193,14 @@ def _extract_provider_tokens(text: str, provider: str | None) -> list[str]:
         line = re.sub(r"\s+#.*$", "", line).strip()
         if not line:
             continue
-        # Bỏ tiền tố đánh số / gạch đầu dòng dạng "1. ", "- ", "* "
-        line = re.sub(r"^(?:[-*•]+|\d+[.)])\s*", "", line).strip()
+        # Bỏ tiền tố đánh số / gạch đầu dòng dạng "1. ", "1 ", "- ", "* "
+        line = re.sub(r"^(?:[-*•]+|\d+[.)]?)\s+", "", line).strip()
         # Hỗ trợ dán thẳng định dạng .env: "GEMINI_API_KEY_1=AIza..." hoặc "key1: gsk_..."
-        if "=" in line and not line.startswith(("AIza", "gsk_")):
+        if "=" in line and not line.startswith(("AIza", "AQ.", "gsk_")):
             left, right = line.split("=", 1)
             if re.fullmatch(r"[A-Za-z0-9_.-]+", left.strip()) and right.strip():
                 line = right.strip()
-        elif ":" in line and not line.startswith(("AIza", "gsk_", "http://", "https://")):
+        elif ":" in line and not line.startswith(("AIza", "AQ.", "gsk_", "http://", "https://")):
             left, right = line.split(":", 1)
             if len(left.strip()) <= 24 and right.strip():
                 line = right.strip()
@@ -372,19 +377,23 @@ def _ui_gemini_keys(rt: dict | None = None) -> list[str]:
 
 def _env_gemini_keys() -> list[str]:
     sources: list[str] = []
-    for var in ("GEMINI_API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEYS", "GOOGLE_API_KEY"):
+    for var in (
+        "GEMINI_API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEYS", "GOOGLE_API_KEY",
+        "VERTEX_AI_API_KEYS", "VERTEX_AI_API_KEY", "VERTEX_AI_KEY",
+    ):
         val = os.getenv(var)
         if val:
             sources.append(val)
     for idx in range(1, 51):
-        val = os.getenv(f"GEMINI_API_KEY_{idx}")
-        if val:
-            sources.append(val)
+        for pfx in ("GEMINI_API_KEY_", "VERTEX_AI_API_KEY_"):
+            val = os.getenv(f"{pfx}{idx}")
+            if val:
+                sources.append(val)
     return _parse_api_keys(sources, provider="gemini")
 
 
 def get_gemini_key_entries() -> list[dict]:
-    """Trả về danh sách khoá Gemini kèm nguồn gốc (ui/env) và fingerprint (chỉ dùng nội bộ máy chủ)."""
+    """Trả về danh sách khoá Gemini kèm nguồn gốc (ui/env), loại (vertex/aistudio) và fingerprint (chỉ dùng nội bộ máy chủ)."""
     rt = _load_runtime()
     ui_keys = _ui_gemini_keys(rt)
     env_keys = _env_gemini_keys()
@@ -399,6 +408,7 @@ def get_gemini_key_entries() -> list[dict]:
             "fp": _key_fingerprint(k),
             "masked": _mask_key(k) or "••••",
             "source": src,
+            "kind": "vertex" if is_vertex_express_key(k) else "aistudio",
             "removable": k in ui_set,
         })
     return entries

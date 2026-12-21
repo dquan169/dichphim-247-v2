@@ -78,7 +78,7 @@ SCHEMA = {
 _pool_lock = threading.Lock()
 _gemini_clients: dict[str, genai.Client] = {}
 _gemini_key_cooldown: dict[str, float] = {}
-_gemini_model_dead: dict[str, float] = {}
+_gemini_model_dead: dict[tuple[str, str], float] = {}
 _gemini_pair_cooldown: dict[tuple[str, str], float] = {}
 _gemini_key_health: dict[str, dict] = {}
 _gemini_rr_cursor: int = 0
@@ -342,11 +342,15 @@ def reset_cooldown() -> None:
                 _groq_key_health.pop(fp, None)
 
 
-def _ordered_gemini_models(now: float | None = None) -> list[str]:
+def _gemini_backend_for_key(key: str) -> str:
+    return "vertex" if config.is_vertex_express_key(key) else "aistudio"
+
+
+def _ordered_gemini_models(now: float | None = None, *, backend: str = "aistudio") -> list[str]:
     t = time.time() if now is None else now
     preferred = config.get_gemini_model()
     ordered = [preferred] + [m for m in GEMINI_MODEL_CHAIN if m != preferred]
-    return [m for m in ordered if t >= _gemini_model_dead.get(m, 0.0)]
+    return [m for m in ordered if t >= _gemini_model_dead.get((backend, m), 0.0)]
 
 
 def _candidate_gemini_models() -> list[str]:
@@ -355,25 +359,28 @@ def _candidate_gemini_models() -> list[str]:
 
 def _iter_gemini_candidates(*, advance_rr: bool = True) -> list[tuple[int, str, str, str]]:
     """Sinh danh sách xoay vòng (key_idx, key, key_fp, model) theo kiểu:
-    ưu tiên rải đều qua TẤT CẢ các key khoẻ ở model nhanh nhất trước, rồi mới hạ sang model dự phòng kế tiếp.
+    ưu tiên rải đều qua TẤT CẢ các key khoẻ (hỗ trợ trộn cả AI Studio AIza… lẫn Vertex AI Express AQ.…) ở model nhanh nhất trước,
+    rồi mới hạ sang model dự phòng kế tiếp.
     """
     global _gemini_rr_cursor
     keys = config.get_gemini_keys()
     if not keys:
         return []
     now = time.time()
-    models = _ordered_gemini_models(now)
-    if not models:
-        return []
+    preferred = config.get_gemini_model()
+    all_models = [preferred] + [m for m in GEMINI_MODEL_CHAIN if m != preferred]
     with _pool_lock:
         start = _gemini_rr_cursor % len(keys)
         if advance_rr:
             _gemini_rr_cursor = (start + 1) % len(keys)
         key_order = [(start + offset) % len(keys) for offset in range(len(keys))]
         candidates: list[tuple[int, str, str, str]] = []
-        for m in models:
+        for m in all_models:
             for idx in key_order:
                 k = keys[idx]
+                backend = _gemini_backend_for_key(k)
+                if now < _gemini_model_dead.get((backend, m), 0.0):
+                    continue
                 fp = _key_fp(k)
                 if now < _gemini_key_cooldown.get(fp, 0.0):
                     continue
@@ -443,18 +450,21 @@ def groq_in_cooldown() -> bool:
 
 def _min_provider_wait_locked(
     keys: list[str],
-    models: list[str],
+    models_for_key,
     key_cd: dict[str, float],
     pair_cd: dict[tuple[str, str], float],
     health_map: dict[str, dict],
     now: float,
 ) -> float | None:
-    if not keys or not models:
+    if not keys:
         return None
     best: float | None = None
     for k in keys:
         fp = _key_fp(k)
         if health_map.get(fp, {}).get("invalid"):
+            continue
+        models = models_for_key(k) if callable(models_for_key) else models_for_key
+        if not models:
             continue
         k_until = key_cd.get(fp, 0.0)
         for m in models:
@@ -470,10 +480,16 @@ def earliest_recovery_wait(*, include_gemini: bool = True, include_groq: bool = 
     now = time.time()
     g_keys = config.get_gemini_keys() if include_gemini else []
     q_keys = config.get_groq_keys() if include_groq else []
-    g_models = _ordered_gemini_models(now) if g_keys else []
+    g_models_by_backend = {
+        "aistudio": _ordered_gemini_models(now, backend="aistudio"),
+        "vertex": _ordered_gemini_models(now, backend="vertex"),
+    }
     q_models = _ordered_groq_models(GROQ_WHISPER_MODEL_CHAIN, config.get_groq_whisper_model(), now) if q_keys else []
     with _pool_lock:
-        g_wait = _min_provider_wait_locked(g_keys, g_models, _gemini_key_cooldown, _gemini_pair_cooldown, _gemini_key_health, now)
+        g_wait = _min_provider_wait_locked(
+            g_keys, lambda k: g_models_by_backend[_gemini_backend_for_key(k)],
+            _gemini_key_cooldown, _gemini_pair_cooldown, _gemini_key_health, now,
+        )
         q_wait = _min_provider_wait_locked(q_keys, q_models, _groq_key_cooldown, _groq_pair_cooldown, _groq_key_health, now)
     choices = [(w, p) for w, p in ((g_wait, "gemini"), (q_wait, "groq")) if w is not None]
     if not choices:
@@ -517,6 +533,7 @@ def _key_status_row_locked(
         "fp": fp,
         "masked": entry["masked"],
         "source": entry["source"],
+        "kind": entry.get("kind"),
         "removable": bool(entry["removable"]),
         "status": status,
         "cooldown_left_s": cd_left,
@@ -534,12 +551,18 @@ def get_ai_pool_status() -> dict:
     q_entries = config.get_groq_key_entries()
     g_keys = [e["key"] for e in g_entries]
     q_keys = [e["key"] for e in q_entries]
-    g_models = _ordered_gemini_models(now)
+    g_models_by_backend = {
+        "aistudio": _ordered_gemini_models(now, backend="aistudio"),
+        "vertex": _ordered_gemini_models(now, backend="vertex"),
+    }
     q_wmodels = _ordered_groq_models(GROQ_WHISPER_MODEL_CHAIN, config.get_groq_whisper_model(), now)
     q_lmodels = _ordered_groq_models(GROQ_LLM_MODEL_CHAIN, config.get_groq_llm_model(), now)
     with _pool_lock:
         g_rows = [
-            _key_status_row_locked(e, g_models, _gemini_key_cooldown, _gemini_pair_cooldown, _gemini_key_health, now)
+            _key_status_row_locked(
+                e, g_models_by_backend[e.get("kind") or _gemini_backend_for_key(e["key"])],
+                _gemini_key_cooldown, _gemini_pair_cooldown, _gemini_key_health, now,
+            )
             for e in g_entries
         ]
         q_rows = [
@@ -555,7 +578,10 @@ def get_ai_pool_status() -> dict:
                 now >= _groq_pair_cooldown.get((fp, m), 0.0) for m in q_lmodels
             ):
                 q_llm_ready += 1
-        g_next = _min_provider_wait_locked(g_keys, g_models, _gemini_key_cooldown, _gemini_pair_cooldown, _gemini_key_health, now)
+        g_next = _min_provider_wait_locked(
+            g_keys, lambda k: g_models_by_backend[_gemini_backend_for_key(k)],
+            _gemini_key_cooldown, _gemini_pair_cooldown, _gemini_key_health, now,
+        )
         q_next = _min_provider_wait_locked(q_keys, q_wmodels, _groq_key_cooldown, _groq_pair_cooldown, _groq_key_health, now)
 
         if g_ready > 0:
@@ -597,7 +623,7 @@ def get_ai_pool_status() -> dict:
 
 
 async def verify_ai_keys() -> dict:
-    """Kiểm tra trực tiếp tình trạng toàn bộ khoá Gemini & Groq (0 token suy luận, không tốn RPD) và cập nhật pool tức thì."""
+    """Kiểm tra trực tiếp tình trạng toàn bộ khoá Gemini (AI Studio & Vertex Express AQ.) & Groq (0 token suy luận) và cập nhật pool tức thì."""
     g_entries = config.get_gemini_key_entries()
     q_entries = config.get_groq_key_entries()
     hc = _get_groq_client()
@@ -605,14 +631,28 @@ async def verify_ai_keys() -> dict:
     async def _check_gemini(entry: dict) -> dict:
         t0 = time.time()
         fp = entry["fp"]
+        is_vertex = config.is_vertex_express_key(entry["key"])
         try:
-            r = await hc.get(
-                "https://generativelanguage.googleapis.com/v1beta/models",
-                params={"pageSize": "1", "key": entry["key"]},
-                timeout=10.0,
-            )
+            if is_vertex:
+                # Vertex AI Express Mode (AQ.…): kiểm tra miễn phí qua countTokens trên endpoint toàn cầu aiplatform.googleapis.com
+                r = None
+                for probe_model in ("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"):
+                    r = await hc.post(
+                        f"https://aiplatform.googleapis.com/v1/publishers/google/models/{probe_model}:countTokens",
+                        headers={"x-goog-api-key": entry["key"], "Content-Type": "application/json"},
+                        json={"contents": [{"role": "user", "parts": [{"text": "ping"}]}]},
+                        timeout=10.0,
+                    )
+                    if r.status_code != 404:
+                        break
+            else:
+                r = await hc.get(
+                    "https://generativelanguage.googleapis.com/v1beta/models",
+                    params={"pageSize": "1", "key": entry["key"]},
+                    timeout=10.0,
+                )
             ms = int(round((time.time() - t0) * 1000))
-            if r.status_code == 200:
+            if r is not None and r.status_code == 200:
                 with _pool_lock:
                     _gemini_key_cooldown.pop(fp, None)
                     h = _gemini_key_health.setdefault(fp, {
@@ -623,35 +663,40 @@ async def verify_ai_keys() -> dict:
                     h["last_status"] = 200
                     h["last_error"] = None
                 return {
-                    "provider": "gemini", "index": entry["index"] + 1, "fp": fp,
+                    "provider": "gemini", "kind": "vertex" if is_vertex else "aistudio",
+                    "index": entry["index"] + 1, "fp": fp,
                     "masked": entry["masked"], "source": entry["source"],
-                    "ok": True, "status": 200, "latency_ms": ms, "detail": "Hợp lệ",
+                    "ok": True, "status": 200, "latency_ms": ms,
+                    "detail": "Hợp lệ (Vertex Express)" if is_vertex else "Hợp lệ (AI Studio)",
                 }
-            body = (r.text or "")[:180]
-            if r.status_code in (400, 401, 403):
+            status_code = r.status_code if r is not None else 500
+            body = ((r.text if r is not None else "") or "")[:180]
+            if status_code in (400, 401, 403):
                 with _pool_lock:
                     _gemini_key_cooldown[fp] = time.time() + 86400.0
-                _record_key_err(_gemini_key_health, fp, r.status_code, f"HTTP {r.status_code}: khoá không hợp lệ", invalid=True)
-                detail = f"Khoá không hợp lệ / bị từ chối ({r.status_code})"
-            elif r.status_code == 429:
-                cool = _parse_retry_after_sec(body, default_sec=45.0, header_val=r.headers.get("retry-after"))
+                _record_key_err(_gemini_key_health, fp, status_code, f"HTTP {status_code}: khoá không hợp lệ", invalid=True)
+                detail = f"Khoá không hợp lệ / bị từ chối ({status_code})"
+            elif status_code == 429:
+                cool = _parse_retry_after_sec(body, default_sec=45.0, header_val=r.headers.get("retry-after") if r else None)
                 with _pool_lock:
                     _gemini_key_cooldown[fp] = time.time() + cool
                 _record_key_err(_gemini_key_health, fp, 429, f"429 hạn mức ({int(cool)}s)")
                 detail = f"Đang chạm hạn mức 429 (~{int(cool)}s)"
             else:
-                _record_key_err(_gemini_key_health, fp, r.status_code, f"HTTP {r.status_code}")
-                detail = f"Lỗi HTTP {r.status_code}"
+                _record_key_err(_gemini_key_health, fp, status_code, f"HTTP {status_code}")
+                detail = f"Lỗi HTTP {status_code}"
             return {
-                "provider": "gemini", "index": entry["index"] + 1, "fp": fp,
+                "provider": "gemini", "kind": "vertex" if is_vertex else "aistudio",
+                "index": entry["index"] + 1, "fp": fp,
                 "masked": entry["masked"], "source": entry["source"],
-                "ok": False, "status": r.status_code, "latency_ms": ms, "detail": detail,
+                "ok": False, "status": status_code, "latency_ms": ms, "detail": detail,
             }
         except Exception as e:
             ms = int(round((time.time() - t0) * 1000))
             _record_key_err(_gemini_key_health, fp, None, f"Lỗi mạng: {e}")
             return {
-                "provider": "gemini", "index": entry["index"] + 1, "fp": fp,
+                "provider": "gemini", "kind": "vertex" if is_vertex else "aistudio",
+                "index": entry["index"] + 1, "fp": fp,
                 "masked": entry["masked"], "source": entry["source"],
                 "ok": False, "status": None, "latency_ms": ms, "detail": f"Lỗi kết nối ({str(e)[:60]})",
             }
@@ -765,9 +810,10 @@ def _client_for_key(key: str) -> genai.Client:
     with _pool_lock:
         c = _gemini_clients.get(fp)
         if c is None:
-            if len(_gemini_clients) >= 32:
+            if len(_gemini_clients) >= 64:
                 _gemini_clients.clear()
             c = genai.Client(
+                vertexai=config.is_vertex_express_key(key),
                 api_key=key,
                 http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1)),
             )
@@ -820,6 +866,7 @@ def _handle_gemini_client_error(e: errors.ClientError, key_idx: int, key: str, f
     now = time.time()
     err_txt = str(e)
     tag = _key_tag(key_idx, key)
+    backend = _gemini_backend_for_key(key)
     low = err_txt.lower()
 
     if e.code in (401, 403) or (e.code == 400 and any(h in low for h in _GEMINI_KEY_ERR_HINTS)):
@@ -829,19 +876,14 @@ def _handle_gemini_client_error(e: errors.ClientError, key_idx: int, key: str, f
             _gemini_key_cooldown[fp] = now + cool
             _ai_stats["gemini_rotations"] += 1
         _record_key_err(_gemini_key_health, fp, e.code, f"HTTP {e.code}: khoá bị từ chối/không hợp lệ", invalid=is_perm)
-        log.warning("Khoá Gemini %s không hợp lệ / bị từ chối (%s) → cô lập khoá này & xoay sang khoá kế tiếp", tag, e.code)
+        log.warning("Khoá Gemini %s [%s] không hợp lệ / bị từ chối (%s) → cô lập khoá này & xoay sang khoá kế tiếp", tag, backend, e.code)
         return
 
     if e.code == 404 or (e.code == 400 and any(h in low for h in _GEMINI_MODEL_ERR_HINTS)):
         with _pool_lock:
-            _gemini_model_dead[model_name] = now + 86400.0
+            _gemini_model_dead[(backend, model_name)] = now + 86400.0
             _ai_stats["gemini_rotations"] += 1
-        log.warning("Mô hình %s không khả dụng (%s) → chuyển mô hình kế tiếp", model_name, e.code)
-        if model_name == config.get_gemini_model() and model_name != "gemini-3.5-flash-lite":
-            try:
-                config.save_runtime(gemini_model="gemini-3.5-flash-lite")
-            except Exception:
-                pass
+        log.warning("Mô hình %s không khả dụng trên %s (%s) → chuyển mô hình kế tiếp", model_name, backend, e.code)
         return
 
     if e.code == 429:
@@ -896,8 +938,9 @@ async def _gemini_transcribe_translate(
         now = time.time()
         if tried >= max_attempts or (tried > 0 and now >= deadline):
             break
+        backend = _gemini_backend_for_key(key)
         # Bỏ qua nếu một luồng song song khác vừa đưa cặp/key/model này vào cooldown
-        if now < _gemini_key_cooldown.get(fp, 0.0) or now < _gemini_model_dead.get(model_name, 0.0) or now < _gemini_pair_cooldown.get((fp, model_name), 0.0):
+        if now < _gemini_key_cooldown.get(fp, 0.0) or now < _gemini_model_dead.get((backend, model_name), 0.0) or now < _gemini_pair_cooldown.get((fp, model_name), 0.0):
             continue
         tried += 1
         gen_cfg = _gemini_gen_config(model_name, temperature=0.22)
@@ -1060,7 +1103,8 @@ Context:
         now = time.time()
         if tried >= max_attempts or (tried > 0 and now >= deadline):
             break
-        if now < _gemini_key_cooldown.get(fp, 0.0) or now < _gemini_model_dead.get(model_name, 0.0) or now < _gemini_pair_cooldown.get((fp, model_name), 0.0):
+        backend = _gemini_backend_for_key(key)
+        if now < _gemini_key_cooldown.get(fp, 0.0) or now < _gemini_model_dead.get((backend, model_name), 0.0) or now < _gemini_pair_cooldown.get((fp, model_name), 0.0):
             continue
         tried += 1
         gen_cfg = _gemini_gen_config(model_name, temperature=0.2)

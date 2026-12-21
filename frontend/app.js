@@ -3454,9 +3454,9 @@
       lbl.textContent = `#${row.index} ${row.masked} · ${stTxt}`;
       const src = document.createElement("span");
       src.className = "ai-key-src";
-      src.textContent = row.source || "ui";
+      src.textContent = row.kind === "vertex" ? `Vertex·${row.source || "ui"}` : (row.source || "ui");
       pill.title = [
-        `Khoá ${provider === "groq" ? "Groq" : "Gemini"} #${row.index} (${row.masked}) · Nguồn: ${row.source || "ui"}`,
+        `Khoá ${provider === "groq" ? "Groq" : (row.kind === "vertex" ? "Gemini Vertex Express" : "Gemini AI Studio")} #${row.index} (${row.masked}) · Nguồn: ${row.source || "ui"}`,
         `Trạng thái: ${st === "ready" ? "Sẵn sàng" : (st === "invalid" ? "Khoá lỗi / bị từ chối" : `Đang nghỉ ${row.cooldown_left_s || 0}s`)}`,
         `Thành công: ${row.ok || 0} · Lỗi: ${row.errors || 0}`,
         row.last_model ? `Model gần nhất: ${row.last_model}` : "",
