@@ -3,7 +3,7 @@
  * - KHÔNG BAO GIỜ chặn/lưu cache: /api/*, /media/* (HLS, mp3), /auth*, backend.json,
  *   yêu cầu khác domain (backend Render, Google Fonts, CDN hls.js), yêu cầu Range, phương thức ≠ GET.
  */
-const VERSION = "2027ar";
+const VERSION = "2027as";
 const SHELL_CACHE = `dichphim-shell-${VERSION}`;
 const SHELL_ASSETS = [
   "./",

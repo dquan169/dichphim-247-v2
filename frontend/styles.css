@@ -37,34 +37,34 @@ html[data-theme="default"] {
   color-scheme: dark;
 }
 
-/* ---------- CHỦ ĐỀ 2: TẾT 2027 KIỂU VIỆT NAM (ĐỎ SON HOÀNG KIM · HOA MAI HOA ĐÀO · CÂU ĐỐI) ---------- */
+/* ---------- CHỦ ĐỀ 2: TẾT NGUYÊN ĐÁN ĐINH MÙI 2027 (SƠN MÀI ĐỎ SON · DÁT VÀNG HOÀNG KIM · HOA MAI HOA ĐÀO) ---------- */
 html[data-theme="tet2027"] {
-  --bg: hsl(354 56% 5.6%);
-  --bg-2: hsl(353 48% 8.8%);
-  --surface: hsl(353 40% 12.2%);
-  --surface-2: hsl(352 36% 16.8%);
-  --line: hsl(44 82% 72% / .12);
-  --line-2: hsl(44 90% 72% / .22);
-  --text: hsl(44 48% 95%);
-  --text-2: hsl(40 24% 77%);
-  --text-3: hsl(36 16% 58%);
+  --bg: hsl(352 64% 6.2%);
+  --bg-2: hsl(352 56% 10.2%);
+  --surface: hsl(352 46% 13.8%);
+  --surface-2: hsl(351 42% 18.8%);
+  --line: hsl(44 88% 72% / .16);
+  --line-2: hsl(44 96% 70% / .30);
+  --text: hsl(45 68% 96%);
+  --text-2: hsl(41 34% 80%);
+  --text-3: hsl(37 22% 62%);
   --accent: hsl(44 100% 62%);
-  --accent-2: hsl(32 96% 52%);
-  --mint: hsl(148 58% 48%);
-  --accent-ink: hsl(353 60% 10%);
-  --crimson: hsl(354 86% 52%);
-  --pine: hsl(150 52% 42%);
-  --live: hsl(4 88% 60%);
-  --ok: hsl(152 60% 54%);
-  --warn: hsl(44 98% 62%);
-  --glow-a: hsl(354 92% 44% / .34);
-  --glow-b: hsl(42 96% 50% / .22);
-  --glow-c: hsl(344 82% 58% / .16);
-  --card-sheen: linear-gradient(155deg, hsl(44 96% 64% / .09), transparent 44%, hsl(354 84% 48% / .08));
-  --pill-bg: linear-gradient(180deg, hsl(354 74% 25% / .78), hsl(354 68% 16% / .86));
-  --pill-border: hsl(44 96% 64% / .42);
-  --pill-text: hsl(44 100% 76%);
-  --shadow: 0 1px 0 hsl(44 90% 88% / .10) inset, 0 24px 60px -22px hsl(0 0% 0% / .84);
+  --accent-2: hsl(26 98% 54%);
+  --mint: hsl(152 64% 48%);
+  --accent-ink: hsl(352 72% 10%);
+  --crimson: hsl(353 88% 52%);
+  --pine: hsl(150 56% 42%);
+  --live: hsl(4 92% 60%);
+  --ok: hsl(152 64% 52%);
+  --warn: hsl(44 100% 64%);
+  --glow-a: hsl(353 94% 46% / .42);
+  --glow-b: hsl(42 98% 52% / .28);
+  --glow-c: hsl(342 88% 58% / .22);
+  --card-sheen: linear-gradient(155deg, hsl(44 98% 64% / .13), transparent 44%, hsl(353 88% 48% / .12));
+  --pill-bg: linear-gradient(180deg, hsl(353 78% 28% / .86), hsl(353 72% 17% / .92));
+  --pill-border: hsl(44 98% 64% / .52);
+  --pill-text: hsl(45 100% 78%);
+  --shadow: 0 1px 0 hsl(44 96% 86% / .14) inset, 0 24px 62px -20px hsl(352 80% 2% / .88);
 }
 
 /* ---------- CHỦ ĐỀ 3: GIÁNG SINH HOẠT HOẠ SINH ĐỘNG (ĐÊM ĐÔNG BẮC CỰC · ĐÈN THÔNG · TUYẾT RƠI) ---------- */
@@ -2253,4 +2253,346 @@ html.is-standalone body { overscroll-behavior-y: none; }
   .wg-item-actions { justify-content: flex-end; }
   .wg-tabs { grid-template-columns: 1fr; }
 }
+
+/* ---------- TỰ ĐỘNG KÍCH HOẠT TẾT 2027 & XOÁ HOÀN TOÀN GIÁNG SINH TỪ 01/01/2027 ---------- */
+html[data-era="tet2027"] .decor-noel,
+html[data-era="tet2027"] .scene-noel,
+html[data-era="tet2027"] .ornament-noel,
+html[data-era="tet2027"] .santa-hat-badge,
+html[data-era="tet2027"] [data-theme-val="noel2027"] {
+  display: none !important;
+}
+html[data-era="tet2027"] .drawer-theme-row,
+.drawer-theme-row.is-two-col {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.theme-schedule-note {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent) inset;
+}
+.theme-schedule-note b { color: var(--accent); }
+html[data-era="tet2027"] .theme-schedule-note { display: none !important; }
+
+/* Huy hiệu Hoa Mai Vàng & Nơ Đỏ trên Logo (thay thế hoàn toàn Mũ Noel trong giao diện Tết 2027) */
+.tet-logo-badge {
+  display: none;
+  position: absolute;
+  top: -11px;
+  right: -11px;
+  width: 26px;
+  height: 26px;
+  pointer-events: none;
+  z-index: 3;
+  transform-origin: center;
+  filter: drop-shadow(0 3px 6px rgba(100, 5, 18, .62));
+  animation: tetBlossomSpin 7.5s ease-in-out infinite;
+}
+.tet-logo-badge.tet-badge-lg {
+  top: -16px;
+  right: -16px;
+  width: 44px;
+  height: 44px;
+}
+html[data-theme="tet2027"] .tet-logo-badge { display: block; }
+html[data-theme="tet2027"] .brand-logo {
+  box-shadow: 0 0 0 2px hsl(44 98% 64% / .78), 0 6px 20px -2px hsl(353 92% 38% / .65);
+}
+
+/* ---------- CHUYỂN ĐỔI TOÀN BỘ GIAO DIỆN WEB SANG TẾT NGUYÊN ĐÁN ĐINH MÙI 2027 ---------- */
+/* Hoạ tiết gấm vóc / đồng tiền truyền thống nhẹ nhàng phủ nền sơn mài đỏ son */
+html[data-theme="tet2027"] body {
+  background:
+    radial-gradient(1200px 620px at 85% -12%, hsl(353 96% 42% / .46), transparent 64%),
+    radial-gradient(1040px 580px at 12% 108%, hsl(42 98% 48% / .28), transparent 62%),
+    radial-gradient(880px 480px at 50% -6%, hsl(346 92% 52% / .28), transparent 62%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 96 96'%3E%3Cg fill='none' stroke='%23ffd24c' stroke-opacity='0.055' stroke-width='1'%3E%3Ccircle cx='48' cy='48' r='22'/%3E%3Crect x='41' y='41' width='14' height='14' rx='2'/%3E%3Ccircle cx='0' cy='0' r='22'/%3E%3Ccircle cx='96' cy='0' r='22'/%3E%3Ccircle cx='0' cy='96' r='22'/%3E%3Ccircle cx='96' cy='96' r='22'/%3E%3C/g%3E%3C/svg%3E"),
+    linear-gradient(180deg, hsl(352 68% 7.4%) 0%, hsl(352 62% 5.4%) 55%, hsl(350 66% 7.8%) 100%);
+}
+html[data-theme="tet2027"] body.is-watching,
+html[data-theme="tet2027"] body.eco-mode {
+  background:
+    radial-gradient(960px 460px at 82% -10%, hsl(353 92% 38% / .28), transparent 62%),
+    radial-gradient(820px 440px at 14% 106%, hsl(42 94% 46% / .16), transparent 60%),
+    var(--bg);
+}
+
+/* Thanh Topbar sơn mài đỏ son có viền chỉ vàng hoàng kim */
+html[data-theme="tet2027"] .topbar {
+  background: linear-gradient(180deg, hsl(352 68% 9.2% / .92), hsl(352 60% 7.2% / .86));
+  border-bottom: 1px solid hsl(44 96% 64% / .24);
+  box-shadow: 0 8px 30px -12px hsl(352 90% 4% / .85);
+}
+html[data-theme="tet2027"] .topbar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, hsl(44 100% 62% / .72) 22%, hsl(353 94% 58% / .92) 50%, hsl(44 100% 62% / .72) 78%, transparent 100%);
+}
+html[data-theme="tet2027"] .menu-btn {
+  background: linear-gradient(180deg, hsl(353 68% 22% / .78), hsl(353 64% 14% / .88));
+  box-shadow: 0 0 0 1px hsl(44 96% 64% / .40) inset, 0 4px 16px -6px hsl(353 94% 36% / .6);
+}
+html[data-theme="tet2027"] .menu-btn:hover {
+  background: linear-gradient(180deg, hsl(353 74% 28% / .92), hsl(353 68% 18% / .94));
+}
+
+/* Hero tiêu đề & huy hiệu Tết */
+html[data-theme="tet2027"] .hero h1 {
+  color: hsl(46 92% 96%);
+  text-shadow: 0 4px 28px hsl(353 94% 38% / .62), 0 2px 0 hsl(352 74% 12% / .8);
+}
+html[data-theme="tet2027"] .season-tagline {
+  color: hsl(45 100% 78%);
+  text-shadow: 0 2px 12px hsl(353 92% 40% / .65);
+}
+
+/* Thanh dán link kiểu hộp sơn mài viền vàng hoàng kim */
+html[data-theme="tet2027"] .url-bar {
+  background:
+    linear-gradient(135deg, hsl(44 100% 64% / .10), transparent 38%, hsl(353 90% 48% / .14)),
+    linear-gradient(180deg, hsl(352 54% 16.5%), hsl(352 58% 11.2%));
+  box-shadow:
+    var(--shadow),
+    0 0 0 1.5px hsl(44 98% 64% / .46) inset,
+    0 12px 36px -14px hsl(353 94% 38% / .55);
+}
+html[data-theme="tet2027"] .url-bar:focus-within {
+  box-shadow:
+    var(--shadow),
+    0 0 0 1.8px hsl(44 100% 68% / .85) inset,
+    0 0 0 7px hsl(353 94% 46% / .28),
+    0 14px 40px -12px hsl(44 100% 52% / .32);
+}
+html[data-theme="tet2027"] .btn-primary {
+  color: hsl(352 78% 10%);
+  background: linear-gradient(135deg, hsl(46 100% 70%) 0%, hsl(40 100% 56%) 55%, hsl(24 98% 52%) 100%);
+  box-shadow:
+    0 1px 0 hsl(50 100% 94% / .78) inset,
+    0 10px 28px -6px hsl(34 100% 50% / .58);
+}
+html[data-theme="tet2027"] .btn-paste {
+  background: hsl(353 56% 24% / .56);
+  box-shadow: 0 0 0 1px hsl(44 92% 68% / .24) inset;
+}
+html[data-theme="tet2027"] .btn-paste:hover {
+  background: hsl(353 64% 30% / .75);
+}
+html[data-theme="tet2027"] .btn-scan {
+  background: linear-gradient(180deg, hsl(353 74% 30% / .72), hsl(353 68% 20% / .82));
+  box-shadow: 0 0 0 1px hsl(44 100% 66% / .48) inset;
+  color: hsl(45 100% 84%);
+}
+html[data-theme="tet2027"] .upload-dropbar {
+  background:
+    linear-gradient(135deg, hsl(44 100% 62% / .08), transparent 48%, hsl(353 88% 48% / .10)),
+    hsl(352 50% 11.5% / .86);
+  border-color: hsl(44 96% 64% / .40);
+}
+html[data-theme="tet2027"] .upload-dropbar:hover,
+html[data-theme="tet2027"] .upload-dropbar:focus-visible {
+  border-color: hsl(44 100% 66% / .82);
+  box-shadow: 0 0 0 4px hsl(44 100% 54% / .18);
+}
+
+/* Thẻ nền tảng, video mẫu & thanh Đếm ngược + Rút Lì Xì 2027 */
+html[data-theme="tet2027"] .platform-pill,
+html[data-theme="tet2027"] .sample-chip {
+  background: hsl(353 58% 18% / .66);
+  box-shadow: 0 0 0 1px hsl(44 90% 66% / .26) inset;
+  color: hsl(44 56% 88%);
+}
+html[data-theme="tet2027"] .platform-pill:hover,
+html[data-theme="tet2027"] .sample-chip:hover {
+  background: hsl(353 70% 25% / .84);
+  box-shadow: 0 0 0 1px hsl(44 100% 66% / .58) inset;
+  color: hsl(46 100% 94%);
+}
+html[data-theme="tet2027"] .fun-strip {
+  background:
+    linear-gradient(125deg, hsl(353 84% 26% / .86), hsl(352 68% 14% / .92) 60%, hsl(34 90% 26% / .44));
+  box-shadow:
+    0 0 0 1.4px hsl(44 98% 64% / .48) inset,
+    0 16px 34px -18px hsl(353 96% 32% / .72);
+}
+html[data-theme="tet2027"] .fun-action-btn {
+  background: linear-gradient(135deg, #ffd24c, #ff9924);
+  color: #3d060e;
+  font-weight: 800;
+  box-shadow: 0 1px 0 rgba(255, 250, 220, .75) inset, 0 8px 20px -6px rgba(255, 196, 48, .6);
+}
+html[data-theme="tet2027"] .fun-toast {
+  background: linear-gradient(135deg, hsl(353 82% 24% / .95), hsl(352 72% 15% / .96));
+  box-shadow: 0 0 0 1.4px hsl(44 100% 64% / .55) inset, 0 12px 28px -10px rgba(0, 0, 0, .72);
+  color: hsl(46 100% 90%);
+}
+
+/* Bảng cài đặt giọng đọc, thẻ lịch sử, khung xem phim, menu bên & hộp thoại mang trọn sắc Tết 2027 */
+html[data-theme="tet2027"] .settings,
+html[data-theme="tet2027"] .recent-strip,
+html[data-theme="tet2027"] .mixer-bar,
+html[data-theme="tet2027"] .watch-voice-bar,
+html[data-theme="tet2027"] .panel,
+html[data-theme="tet2027"] .side-drawer,
+html[data-theme="tet2027"] .modal {
+  background:
+    var(--card-sheen),
+    linear-gradient(180deg, hsl(352 50% 14.2%), hsl(352 56% 9.8%));
+  box-shadow: var(--shadow), 0 0 0 1px hsl(44 92% 66% / .26) inset;
+}
+html[data-theme="tet2027"] .settings {
+  position: relative;
+}
+html[data-theme="tet2027"] .settings::before,
+html[data-theme="tet2027"] .settings::after {
+  content: "";
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  pointer-events: none;
+  border-color: hsl(44 100% 64% / .68);
+  border-style: solid;
+}
+html[data-theme="tet2027"] .settings::before {
+  top: 7px;
+  left: 7px;
+  border-width: 2px 0 0 2px;
+  border-top-left-radius: 10px;
+}
+html[data-theme="tet2027"] .settings::after {
+  bottom: 7px;
+  right: 7px;
+  border-width: 0 2px 2px 0;
+  border-bottom-right-radius: 10px;
+}
+html[data-theme="tet2027"] .seg {
+  background: hsl(352 64% 7.4% / .78);
+  box-shadow: 0 0 0 1px hsl(44 90% 64% / .22) inset;
+}
+html[data-theme="tet2027"] .seg button[aria-checked="true"],
+html[data-theme="tet2027"] .seg button[aria-selected="true"] {
+  background: linear-gradient(135deg, hsl(353 84% 48%), hsl(24 94% 48%));
+  color: hsl(48 100% 94%);
+  box-shadow: 0 0 0 1px hsl(44 100% 66% / .58) inset, 0 4px 14px -4px hsl(353 90% 42% / .6);
+}
+html[data-theme="tet2027"] .theme-chip[data-theme-val="tet2027"][aria-pressed="true"],
+html[data-theme="tet2027"] .drawer-theme-row .theme-chip[data-theme-val="tet2027"][aria-pressed="true"] {
+  background: linear-gradient(135deg, #ffd24c 0%, #f59e0b 50%, #e11d48 100%);
+  color: #2b040a;
+  box-shadow: 0 4px 16px -4px rgba(255, 196, 56, .62);
+}
+html[data-theme="tet2027"] .foot {
+  border-top: 1px solid hsl(44 96% 64% / .26);
+  background: linear-gradient(180deg, transparent, hsl(352 72% 4.6% / .72));
+  color: hsl(42 36% 78%);
+}
+html[data-theme="tet2027"] .foot b,
+html[data-theme="tet2027"] .foot-link {
+  color: hsl(45 100% 74%);
+}
+
+/* Nâng cấp Câu đối đỏ & Góc Tết 2027 */
+html[data-theme="tet2027"] .couplet-scroll {
+  background: linear-gradient(180deg, #e11d36 0%, #b10f24 62%, #86091a 100%);
+  box-shadow: 0 0 0 1.8px #ffd24c inset, 0 0 0 4px #8c0a1c inset, 0 16px 32px -8px rgba(0, 0, 0, .75);
+}
+html[data-theme="tet2027"] .tet-corner-svg {
+  transform-origin: bottom center;
+  animation: tetCornerFloat 5.6s ease-in-out infinite;
+  filter: drop-shadow(0 10px 22px rgba(45, 2, 10, .62));
+}
+
+/* Đoàn Múa Lân Chúc Xuân Đinh Mùi 2027 diễu hành */
+.tet-lion-parade {
+  position: fixed;
+  top: 84px;
+  left: 0;
+  z-index: 19;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(-115%, 0, 0);
+  filter: drop-shadow(0 10px 20px rgba(60, 4, 12, .62));
+  will-change: transform, opacity;
+}
+.tet-lion-parade.is-parading {
+  animation: tetLionFly 12.2s linear forwards;
+}
+.tet-lion-parade.is-parading .lion-head-bob {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: lionHeadBob .64s ease-in-out infinite;
+}
+.tet-lion-parade.is-parading .lion-body-wave {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: lionBodyWave .72s ease-in-out infinite;
+}
+.tet-lion-parade.is-parading .lion-legs-a {
+  transform-box: fill-box;
+  transform-origin: center top;
+  animation: lionStepA .44s ease-in-out infinite;
+}
+.tet-lion-parade.is-parading .lion-legs-b {
+  transform-box: fill-box;
+  transform-origin: center top;
+  animation: lionStepB .44s ease-in-out infinite;
+}
+body.fx-off .tet-lion-parade,
+body.eco-mode .tet-lion-parade,
+body.is-watching .tet-lion-parade,
+body.watching-playing .tet-lion-parade,
+body.fs-lock .tet-lion-parade {
+  display: none !important;
+}
+html.is-standalone .tet-lion-parade {
+  top: calc(env(safe-area-inset-top, 0px) + 86px);
+}
+
+@keyframes tetBlossomSpin {
+  0%, 100% { transform: rotate(-6deg) scale(1); }
+  50% { transform: rotate(8deg) scale(1.06); }
+}
+@keyframes tetCornerFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes tetLionFly {
+  0% { opacity: 0; transform: translate3d(-260px, 14px, 0); }
+  7% { opacity: 1; }
+  25% { transform: translate3d(24vw, -8px, 0); }
+  50% { transform: translate3d(52vw, 10px, 0); }
+  75% { transform: translate3d(80vw, -6px, 0); }
+  93% { opacity: 1; }
+  100% { opacity: 0; transform: translate3d(calc(100vw + 260px), 8px, 0); }
+}
+@keyframes lionHeadBob {
+  0%, 100% { transform: translate(152px, 16px) rotate(-5deg); }
+  50% { transform: translate(152px, 12px) rotate(6deg); }
+}
+@keyframes lionBodyWave {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+@keyframes lionStepA {
+  0%, 100% { transform: rotate(-16deg); }
+  50% { transform: rotate(16deg); }
+}
+@keyframes lionStepB {
+  0%, 100% { transform: rotate(16deg); }
+  50% { transform: rotate(-16deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tet-lion-parade { display: none !important; }
+  .tet-logo-badge, .tet-corner-svg { animation: none !important; }
+}
+
 

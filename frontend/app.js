@@ -7,13 +7,30 @@
     (window.matchMedia && (window.matchMedia("(pointer: coarse)").matches || window.matchMedia("(hover: none)").matches))
     || window.innerWidth <= 900
   );
+  // 00:00 ngày 01/01/2027 (giờ Việt Nam UTC+7): tự động đặt giao diện Tết Nguyên Đán 2027 làm mặc định & xoá hẳn giao diện Giáng Sinh
+  const TET_AUTO_LAUNCH_MS = Date.parse("2027-01-01T00:00:00+07:00");
+  const PREVIEW_CLOCK_OFFSET_MS = (() => {
+    try {
+      const p = new URLSearchParams(location.search).get("preview_date");
+      if (p && /^\d{4}-\d{2}-\d{2}/.test(p)) {
+        const ms = Date.parse(p.length === 10 ? `${p}T00:00:00+07:00` : p);
+        if (Number.isFinite(ms)) return ms - Date.now();
+      }
+    } catch { /* ignore */ }
+    return 0;
+  })();
+  const getEffectiveNowMs = () => Date.now() + PREVIEW_CLOCK_OFFSET_MS;
+  const isTet2027EraActive = () => getEffectiveNowMs() >= TET_AUTO_LAUNCH_MS;
+  const getDefaultThemeName = () => (isTet2027EraActive() ? "tet2027" : "noel2027");
+  const getAllowedThemes = () => (isTet2027EraActive() ? ["tet2027", "default"] : ["default", "tet2027", "noel2027"]);
+
   const DEFAULTS = {
     voice: "auto", female_voice: "hoaimy", male_voice: "namminh", ai_voice: "ai_review", dub_style: "natural",
     dub_speed: 1.0,
     audio_mode: "separate", chunk_seconds: "10", chunk_v2: true,
     target_lang: "vi", sub_mode: "tr", sub_size: "100",
     dub_vol: 130, orig_speech_vol: 0, orig_vol: 100, vol_v2: true, vol_v3: true, vol_v4: true, sub_v2: true,
-    theme: "noel2027", theme_v3: true, theme_v4: true, fx: true, eco: false,
+    theme: getDefaultThemeName(), theme_v3: true, theme_v4: true, fx: true, eco: false,
   };
   const NEED_SEGMENTS = 1;
   const ACTIVE_JOB_KEY = "dpl-active-job";
@@ -178,6 +195,8 @@
     brand: $("#brand-link"), brandSeasonMark: $("#brand-season-mark"),
     seasonBadge: $("#season-badge"), heroTitle: $("#hero-title"), heroLead: $("#hero-lead"), footGreeting: $("#foot-greeting"),
     santaSleigh: $("#santa-sleigh"), reindeerParade: $("#reindeer-parade"), santaClimber: $("#santa-climber"),
+    tetLionParade: $("#tet-lion-parade"), drawerThemeRow: $("#drawer-theme-row"),
+    themeTetBtn: $("#theme-tet2027"), themeNoelBtn: $("#theme-noel2027"), themeScheduleNote: $("#theme-schedule-note"),
     funStrip: $("#fun-strip"), funIcon: $("#fun-icon"), funCountdown: $("#fun-countdown"),
     funActionBtn: $("#fun-action-btn"), funActionLabel: $("#fun-action-label"), funToast: $("#fun-toast"),
     pasteUrlBtn: $("#paste-url-btn"), pasteUrlLabel: $("#paste-url-label"),
@@ -307,8 +326,8 @@
     if (!rawSavedSettings.sub_mode || rawSavedSettings.sub_mode === "both") settings.sub_mode = "tr";
     settings.sub_v2 = true;
   }
-  // Nâng cấp 1 lần sang giao diện Giáng Sinh mặc định (vẫn cho phép chuyển lại Mặc định / Tết 2027 bất cứ lúc nào)
-  if (!rawSavedSettings.theme_v4) {
+  // Nâng cấp 1 lần sang giao diện Giáng Sinh mặc định trước ngày 01/01/2027
+  if (!isTet2027EraActive() && !rawSavedSettings.theme_v4) {
     settings.theme = "noel2027";
     settings.theme_v3 = true;
     settings.theme_v4 = true;
@@ -328,32 +347,53 @@
   if (!settings.ai_voice) settings.ai_voice = "ai_review";
   if (settings.theme === "noel") settings.theme = "noel2027";
   else if (settings.theme === "festive" || settings.theme === "tet") settings.theme = "tet2027";
-  if (!["default", "tet2027", "noel2027"].includes(settings.theme)) settings.theme = "default";
+
+  // Từ 00:00 ngày 01/01/2027 (giờ VN): tự động cài giao diện Tết Nguyên Đán 2027 làm mặc định & loại bỏ hoàn toàn giao diện Giáng Sinh
+  if (isTet2027EraActive()) {
+    if (!rawSavedSettings.tet2027_auto_v1 || settings.theme === "noel2027") {
+      settings.theme = "tet2027";
+      settings.tet2027_auto_v1 = true;
+    }
+  }
+  // Cho phép xem trước nhanh qua tham số ?theme=tet2027 hoặc ?theme=default
+  try {
+    const urlTheme = new URLSearchParams(location.search).get("theme");
+    if (urlTheme && getAllowedThemes().includes(urlTheme)) {
+      settings.theme = urlTheme;
+    }
+  } catch { /* ignore */ }
+  if (!getAllowedThemes().includes(settings.theme)) {
+    settings.theme = getDefaultThemeName();
+  }
   settings.fx = settings.fx !== false;
   settings.eco = Boolean(settings.eco);
   const save = () => { try { localStorage.setItem("dpl-settings", JSON.stringify(settings)); } catch { /* ignore */ } };
+  if (isTet2027EraActive() && !rawSavedSettings.tet2027_auto_v1) {
+    settings.tet2027_auto_v1 = true;
+    save();
+  }
 
-  // ---------------- 3 giao diện hoàn toàn mới: Mặc định · Tết 2027 Việt Nam · Giáng Sinh hoạt hoạ ----------------
+  // ---------------- Giao diện web: Tết Nguyên Đán Đinh Mùi 2027 · Mặc định Rạp Phim (Giáng Sinh tự xoá từ 01/01/2027) ----------------
   const THEME_COPY = {
     default: {
       brandSub: "Rạp Phim AI · 2027",
       badge: "Rạp Phim AI Thế Hệ Mới · 41 Giọng CapCut AI & Khớp Khẩu Hình",
       heroTitleHtml: "Dán link phim.<br>Thưởng thức ngay bằng tiếng Việt.",
-      lead: "Xem mượt mọi nền tảng YouTube, Bilibili, Facebook, TikTok, Douyin với 41 giọng dịch CapCut AI + 13 giọng Nam/Nữ khớp khẩu hình, giữ nguyên 100% nhạc nền & đoạn hát gốc, cho phép tăng giảm riêng giọng nói.",
+      lead: "Xem mượt mọi nền tảng YouTube, Bilibili, Facebook, TikTok, Douyin và mọi trang web khác với 41 giọng dịch CapCut AI + 13 giọng Nam/Nữ khớp khẩu hình, giữ nguyên 100% nhạc nền & đoạn hát gốc.",
       footer: "Quân Học Giỏi · Rạp Phim AI Thế Hệ Mới 2027",
       docTitle: "Quân Học Giỏi · dquan169-dichphim – Phụ đề & Thuyết minh AI trực tiếp",
       funIcon: "🎬",
       funBtn: "🎲 Gợi ý phim ngẫu nhiên",
     },
     tet2027: {
-      brandSub: "Tết Đinh Mùi 2027",
-      badge: "🧧 Chúc Mừng Xuân Đinh Mùi 2027 · Tết Sum Vầy Việt Nam 🧧",
-      heroTitleHtml: "Khai xuân xem phim.<br>Thuyết minh Việt chuẩn rạp.",
-      lead: "Đón Tết cổ truyền Việt Nam 2027 rực rỡ sắc Hoa Mai, Hoa Đào, Câu Đối Đỏ và pháo hoa khai xuân — dán link bất kỳ nền tảng nào là thưởng thức ngay cùng 41 giọng dịch CapCut AI & 13 giọng Nam/Nữ khớp khẩu hình.",
-      footer: "Chúc Mừng Năm Mới · Xuân Đinh Mùi 2027 An Khang Thịnh Vượng",
-      docTitle: "Quân Học Giỏi · Tết Đinh Mùi 2027 Việt Nam",
+      brandSub: "Tết Nguyên Đán · Đinh Mùi 2027",
+      badge: "🧧 Chúc Mừng Năm Mới · Xuân Đinh Mùi 2027 · Vạn Sự Như Ý 🏮",
+      heroTitleHtml: "Khai xuân xem phim.<br>Đón Tết Đinh Mùi 2027 rực rỡ.",
+      lead: "Chào Xuân Đinh Mùi 2027 trong không gian sơn mài đỏ son dát vàng, Hoa Mai miền Nam, Hoa Đào miền Bắc, Múa Lân & pháo hoa khai xuân — dán link bất kỳ trang web nào để thưởng thức phụ đề & 41 giọng thuyết minh CapCut AI mượt mà.",
+      footer: "Chúc Mừng Năm Mới · Xuân Đinh Mùi 2027 · An Khang Thịnh Vượng · Vạn Sự Như Ý",
+      docTitle: "Quân Học Giỏi · Tết Nguyên Đán Đinh Mùi 2027 – Dịch Phim AI Trực Tiếp",
       funIcon: "🧧",
-      funBtn: "🧧 Rút Lì Xì Lời Chúc 2027",
+      funBtn: "🧧 Rút Lì Xì & Đốt Pháo Hoa 2027",
     },
     noel2027: {
       brandSub: "Giáng Sinh Diệu Kỳ",
@@ -370,18 +410,22 @@
   const DEFAULT_HIGHLIGHTS = [
     "41 giọng dịch CapCut AI + 13 giọng Nam/Nữ · Khớp khẩu hình lời gốc · Đổi giọng tức thì",
     "Tự động bỏ qua nhạc hát nền · Chỉ tách giọng nói, giữ nguyên 100% âm thanh nền gốc",
-    "Hỗ trợ YouTube, Bilibili, Facebook, TikTok, Douyin, tải tệp video & 1.000+ trang",
+    "Quét & lấy video từ mọi trang web ngoài, YouTube, Bilibili, Facebook, TikTok, Douyin & 1.000+ trang",
     "Mẹo nhỏ: Chạm vào khoảng trống trên trang để bắn tia sáng tương tác ✦",
   ];
   const TET_WISHES = [
     "🧧 Quẻ Đầu Xuân Đinh Mùi 2027: Vạn Sự Như Ý · Tiền Vào Như Nước · Xem Phim Cả Năm Không Lo Đợi!",
-    "🌸 Lộc Hoa Đào 2027: Chúc bạn năm mới học giỏi, làm đâu thắng đó, công việc hanh thông rực rỡ!",
-    "🌼 Lộc Hoa Mai Vàng: Gia đình sum vầy, sức khoẻ dồi dào, niềm vui ngập tràn 365 ngày!",
-    "🎇 Quẻ Đại Cát Đinh Mùi: Gặp toàn phim hay, đường truyền mượt mà, mọi dự định 2027 đều thành công!",
+    "🌸 Lộc Hoa Đào Miền Bắc: Chúc bạn năm mới học giỏi, làm đâu thắng đó, sự nghiệp thăng hoa rực rỡ!",
+    "🌼 Lộc Hoa Mai Vàng Miền Nam: Gia đình sum vầy, sức khoẻ dồi dào, bình an hạnh phúc suốt 365 ngày!",
+    "🦁 Trống Hội Múa Lân Khai Xuân: Xua tan âu lo năm cũ, rước trọn tài lộc & niềm vui vào nhà năm 2027!",
+    "🎇 Quẻ Đại Cát Đinh Mùi: Gặp toàn phim hay, đường truyền siêu mượt, mọi dự định 2027 đều thành công!",
     "🏮 Bao Lì Xì An Khang: Tân Niên Bình An · Tài Lộc Đầy Nhà · Nụ Cười Luôn Nở Trên Môi!",
     "🥟 Quẻ Bánh Chưng Xanh: Ấm no trọn vẹn, tình duyên nở rộ, bạn bè tri kỷ sum họp bên nhau!",
-    "✨ Lộc Khai Xuân: Năm 2027 bứt phá ngoạn mục — mở mắt thấy may mắn, mở máy thấy toàn điều vui!",
-    "🎊 Quẻ Hoàng Kim: Tấn Tài Tấn Lộc · Mã Đáo Thành Công · Mọi ước mơ đều hoá hiện thực!",
+    "🪙 Lộc Kim Nguyên Bảo: Công việc hanh thông, ví tiền căng phồng, may mắn gõ cửa mỗi ngày!",
+    "✨ Lộc Khai Xuân 2027: Một năm bứt phá ngoạn mục — mở mắt thấy may mắn, mở máy thấy toàn điều vui!",
+    "🎊 Quẻ Hoàng Kim: Tấn Tài Tấn Lộc · Phúc Lộc Thọ Toàn · Mọi ước mơ 2027 đều hoá hiện thực!",
+    "🍊 Quẻ Mâm Ngũ Quả: Cầu Được Ước Thấy · Đủ Đầy Viên Mãn · Cả năm rộn rã tiếng cười!",
+    "🎬 Vé Rạp Xuân 2027: Chúc bạn cùng gia đình những tối đầu xuân ấm áp bên những bộ phim thật hay!",
   ];
   const NOEL_GIFTS = [
     "🎁 Hộp Quà Từ Ông Già Noel: Chúc bạn một mùa Giáng Sinh ấm áp, bình an và ngập tràn tiếng cười!",
@@ -416,6 +460,9 @@
   let santaFlyKickTimer = null;
   let santaDropTimers = [];
   let santaFlightTurn = 0;
+  let tetParadeKickTimer = null;
+  let tetParadeAutoTimer = null;
+  let noelPurged = false;
 
   function clearSantaDropTimers() {
     while (santaDropTimers.length) clearTimeout(santaDropTimers.pop());
@@ -428,8 +475,41 @@
     if (el.santaClimber) el.santaClimber.classList.remove("is-climbing-up", "is-climbing-down");
   }
 
+  function clearTetCameos() {
+    if (el.tetLionParade) el.tetLionParade.classList.remove("is-parading");
+  }
+
+  function triggerTetLionParade() {
+    if (!el.tetLionParade || settings.theme !== "tet2027" || !settings.fx || settings.eco || !el.watch.hidden) return;
+    clearTetCameos();
+    void el.tetLionParade.offsetWidth;
+    el.tetLionParade.classList.add("is-parading");
+  }
+
+  function purgeNoelThemeForever() {
+    if (noelPurged) return;
+    noelPurged = true;
+    document.documentElement.setAttribute("data-era", "tet2027");
+    clearTimeout(santaFlyKickTimer);
+    clearInterval(santaAutoTimer);
+    clearNoelCameos();
+    document.querySelectorAll(".decor-noel, .scene-noel, .ornament-noel, .santa-hat-badge, [data-theme-val='noel2027'], #theme-noel2027").forEach((node) => {
+      try { node.remove(); } catch { /* ignore */ }
+    });
+    el.santaSleigh = null;
+    el.reindeerParade = null;
+    el.santaClimber = null;
+    el.themeNoelBtn = null;
+    if (el.drawerThemeRow) {
+      el.drawerThemeRow.classList.add("is-two-col");
+      el.drawerThemeRow.setAttribute("aria-label", "Chọn giao diện trang web");
+    }
+    if (el.themeTetBtn) el.themeTetBtn.textContent = "🧧 Tết Đinh Mùi 2027";
+    if (el.themeScheduleNote) el.themeScheduleNote.remove();
+  }
+
   function triggerSantaFlight() {
-    if (!el.santaSleigh || settings.theme !== "noel2027" || !settings.fx || settings.eco || !el.watch.hidden) return;
+    if (isTet2027EraActive() || !el.santaSleigh || settings.theme !== "noel2027" || !settings.fx || settings.eco || !el.watch.hidden) return;
     clearNoelCameos();
     void el.santaSleigh.offsetWidth;
     el.santaSleigh.classList.add("is-flying");
@@ -449,20 +529,21 @@
   }
 
   function triggerReindeerParade() {
-    if (!el.reindeerParade || settings.theme !== "noel2027" || !settings.fx || settings.eco || !el.watch.hidden) return;
+    if (isTet2027EraActive() || !el.reindeerParade || settings.theme !== "noel2027" || !settings.fx || settings.eco || !el.watch.hidden) return;
     clearNoelCameos();
     void el.reindeerParade.offsetWidth;
     el.reindeerParade.classList.add("is-flying");
   }
 
   function triggerSantaClimb(direction = "up") {
-    if (!el.santaClimber || settings.theme !== "noel2027" || !settings.fx || settings.eco || !el.watch.hidden) return;
+    if (isTet2027EraActive() || !el.santaClimber || settings.theme !== "noel2027" || !settings.fx || settings.eco || !el.watch.hidden) return;
     clearNoelCameos();
     void el.santaClimber.offsetWidth;
     el.santaClimber.classList.add(direction === "down" ? "is-climbing-down" : "is-climbing-up");
   }
 
   function triggerNextNoelCameo() {
+    if (isTet2027EraActive()) return;
     const step = santaFlightTurn % 4;
     santaFlightTurn++;
     if (step === 0) triggerSantaFlight();
@@ -473,9 +554,19 @@
 
   function pad2(n) { return String(Math.max(0, Math.floor(n))).padStart(2, "0"); }
 
+  function updateThemeScheduleNote() {
+    if (!el.themeScheduleNote || isTet2027EraActive()) return;
+    const remMs = TET_AUTO_LAUNCH_MS - getEffectiveNowMs();
+    if (remMs <= 0) return;
+    const days = Math.floor(remMs / 86400000);
+    const hrs = Math.floor((remMs % 86400000) / 3600000);
+    const eta = days > 0 ? `còn ${days} ngày ${hrs} giờ` : `còn ${Math.max(1, hrs)} giờ`;
+    el.themeScheduleNote.innerHTML = `🗓 <b>Tết Nguyên Đán 2027</b> đã thiết kế sẵn — tự động cài mặc định &amp; xoá Giáng Sinh lúc <b>00:00 · 01/01/2027</b> (${eta}).`;
+  }
+
   function updateFunCountdown() {
     if (!el.funCountdown || !el.watch.hidden) return;
-    const now = Date.now();
+    const now = getEffectiveNowMs();
     if (settings.theme === "tet2027") {
       // Mùng 1 Tết Nguyên Đán Đinh Mùi 2027 = 06/02/2027 (giờ Việt Nam UTC+7)
       const tetMs = new Date("2027-02-06T00:00:00+07:00").getTime();
@@ -486,17 +577,17 @@
         const hrs = Math.floor((totalSec % 86400) / 3600);
         const mins = Math.floor((totalSec % 3600) / 60);
         const secs = totalSec % 60;
-        el.funCountdown.textContent = `Đếm ngược Tết Đinh Mùi 2027: Còn ${days} ngày ${pad2(hrs)}g ${pad2(mins)}p ${pad2(secs)}s (Mùng 1 · 06/02/2027)`;
+        el.funCountdown.textContent = `Đếm ngược Giao Thừa Tết Đinh Mùi 2027: Còn ${days} ngày ${pad2(hrs)}g ${pad2(mins)}p ${pad2(secs)}s (Mùng 1 · 06/02/2027)`;
       } else {
         const daysSince = Math.floor(-diff / 86400000);
         el.funCountdown.textContent = daysSince < 10
-          ? `🧧 Mùng ${daysSince + 1} Tết Đinh Mùi 2027! Chúc bạn năm mới An Khang Thịnh Vượng!`
-          : "🌸 Xuân Đinh Mùi 2027 Rực Rỡ · An Khang Thịnh Vượng · Vạn Sự Như Ý";
+          ? `Mùng ${daysSince + 1} Tết Nguyên Đán Đinh Mùi 2027! Chúc bạn năm mới An Khang Thịnh Vượng!`
+          : "Xuân Đinh Mùi 2027 Rực Rỡ · An Khang Thịnh Vượng · Vạn Sự Như Ý";
       }
       return;
     }
-    if (settings.theme === "noel2027") {
-      const dNow = new Date();
+    if (settings.theme === "noel2027" && !isTet2027EraActive()) {
+      const dNow = new Date(now);
       const yr = dNow.getFullYear();
       let noelMs = new Date(`${yr}-12-25T00:00:00+07:00`).getTime();
       const diffThisYear = noelMs - now;
@@ -535,16 +626,26 @@
   }
 
   function applyTheme() {
+    if (isTet2027EraActive()) {
+      purgeNoelThemeForever();
+      if (settings.theme === "noel2027" || !getAllowedThemes().includes(settings.theme)) {
+        settings.theme = "tet2027";
+        settings.tet2027_auto_v1 = true;
+        save();
+      }
+    } else {
+      updateThemeScheduleNote();
+    }
     document.documentElement.setAttribute("data-theme", settings.theme);
     const tc = document.querySelector('meta[name="theme-color"]');
-    if (tc) tc.setAttribute("content", { default: "#0d1318", tet2027: "#160608", noel2027: "#070e17" }[settings.theme] || "#070e17");
+    if (tc) tc.setAttribute("content", { default: "#0d1318", tet2027: "#1c0509", noel2027: "#070e17" }[settings.theme] || "#1c0509");
     const fxActive = Boolean(settings.fx && !settings.eco);
     document.body.classList.toggle("fx-off", !fxActive);
     syncEcoUi();
     document.querySelectorAll(".theme-chip").forEach((b) => {
       b.setAttribute("aria-pressed", String(b.dataset.themeVal === settings.theme));
     });
-    const copy = THEME_COPY[settings.theme] || THEME_COPY.noel2027;
+    const copy = THEME_COPY[settings.theme] || THEME_COPY[getDefaultThemeName()];
     if (el.brandSeasonMark) el.brandSeasonMark.textContent = copy.brandSub;
     if (el.seasonBadge) el.seasonBadge.textContent = copy.badge;
     if (el.heroTitle && copy.heroTitleHtml) el.heroTitle.innerHTML = copy.heroTitleHtml;
@@ -561,10 +662,13 @@
     clearTimeout(santaFlyKickTimer);
     clearInterval(santaAutoTimer);
     clearNoelCameos();
-    if (settings.theme === "noel2027" && fxActive) {
+    clearTimeout(tetParadeKickTimer);
+    clearInterval(tetParadeAutoTimer);
+    clearTetCameos();
+
+    if (settings.theme === "noel2027" && fxActive && !isTet2027EraActive()) {
       santaFlightTurn = 0;
       // Xuất hiện hiếm và tinh tế: lần đầu sau 15 giây, sau đó mỗi ~60 giây mới luân phiên 1 lượt
-      // (Xe Ông Già Noel & 3 tuần lộc -> Ông Già Noel đeo balo quà trèo lên -> Đôi tuần lộc -> Ông Già Noel leo xuống)
       santaFlyKickTimer = setTimeout(() => {
         if (!document.hidden && settings.theme === "noel2027" && settings.fx && !settings.eco && el.watch.hidden) {
           triggerNextNoelCameo();
@@ -575,16 +679,62 @@
           triggerNextNoelCameo();
         }
       }, 60000);
+    } else if (settings.theme === "tet2027" && fxActive) {
+      // Đoàn Múa Lân Chúc Xuân Đinh Mùi 2027 diễu hành tinh tế trên trang chủ (lần đầu sau 10s, lặp lại mỗi 55s)
+      tetParadeKickTimer = setTimeout(() => {
+        if (!document.hidden && settings.theme === "tet2027" && settings.fx && !settings.eco && el.watch.hidden) {
+          triggerTetLionParade();
+        }
+      }, 10000);
+      tetParadeAutoTimer = setInterval(() => {
+        if (!document.hidden && settings.theme === "tet2027" && settings.fx && !settings.eco && el.watch.hidden) {
+          triggerTetLionParade();
+        }
+      }, 55000);
     }
     if (typeof syncFxLoopState === "function") syncFxLoopState();
   }
 
+  // Tự động chuyển sang giao diện Tết 2027 & xoá Giáng Sinh đúng thời khắc 00:00 ngày 01/01/2027 (nếu người dùng đang mở sẵn trang qua Giao Thừa Dương Lịch)
+  function scheduleTet2027AutoSwitch() {
+    if (isTet2027EraActive()) {
+      purgeNoelThemeForever();
+      return;
+    }
+    const tick = () => {
+      if (isTet2027EraActive()) {
+        purgeNoelThemeForever();
+        settings.theme = "tet2027";
+        settings.tet2027_auto_v1 = true;
+        save();
+        applyTheme();
+        resetFestiveParticles();
+        if (typeof bumpFxActivity === "function") bumpFxActivity();
+        if (el.watch.hidden && settings.fx && !settings.eco) {
+          spawnTetFirework();
+          setTimeout(() => spawnTetFirework(), 300);
+          setTimeout(() => triggerTetLionParade(), 600);
+        }
+        return;
+      }
+      updateThemeScheduleNote();
+      const rem = TET_AUTO_LAUNCH_MS - getEffectiveNowMs();
+      const delay = Math.min(Math.max(1000, rem), 3600000);
+      setTimeout(tick, delay);
+    };
+    const initialRem = TET_AUTO_LAUNCH_MS - getEffectiveNowMs();
+    setTimeout(tick, Math.min(Math.max(1000, initialRem), 3600000));
+  }
+  scheduleTet2027AutoSwitch();
+
   document.querySelectorAll(".theme-chip").forEach((b) => {
     b.addEventListener("click", () => {
       const val = b.dataset.themeVal;
-      settings.theme = ["default", "tet2027", "noel2027"].includes(val) ? val : "noel2027";
+      const allowed = getAllowedThemes();
+      settings.theme = allowed.includes(val) ? val : getDefaultThemeName();
       settings.theme_v3 = true;
       settings.theme_v4 = true;
+      if (isTet2027EraActive()) settings.tet2027_auto_v1 = true;
       save();
       applyTheme();
       resetFestiveParticles();
@@ -648,7 +798,7 @@
     });
   });
 
-  // Góc tương tác vui nhộn theo 3 chủ đề (Rút Lì Xì 2027 / Mở Quà gọi Ông Già Noel / Gợi ý phim ngẫu nhiên)
+  // Góc tương tác vui nhộn theo chủ đề (Rút Lì Xì + Múa Lân + Pháo Hoa 2027 / Gợi ý phim ngẫu nhiên / Mở Quà Noel trước 01/01/2027)
   if (el.funActionBtn) {
     el.funActionBtn.addEventListener("click", (ev) => {
       if (typeof bumpFxActivity === "function") bumpFxActivity();
@@ -662,13 +812,14 @@
         lastFunIdx = idx;
         el.funToast.innerHTML = `<span>${escapeHtml(TET_WISHES[idx])}</span>`;
         el.funToast.hidden = false;
+        triggerTetLionParade();
         spawnTetFirework(bx, Math.max(90, by - 120));
-        setTimeout(() => spawnTetFirework(), 260);
-        setTimeout(() => spawnTetFirework(), 540);
+        setTimeout(() => spawnTetFirework(), 240);
+        setTimeout(() => spawnTetFirework(), 520);
         return;
       }
 
-      if (settings.theme === "noel2027") {
+      if (settings.theme === "noel2027" && !isTet2027EraActive()) {
         let idx = Math.floor(Math.random() * NOEL_GIFTS.length);
         if (idx === lastFunIdx) idx = (idx + 1) % NOEL_GIFTS.length;
         lastFunIdx = idx;
@@ -777,40 +928,68 @@
       };
     }
 
-    // Tết 2027 Việt Nam: hoa mai vàng 5 cánh + cánh đào hồng + bao lì xì mini + ánh kim lấp lánh
+    // Tết Nguyên Đán Đinh Mùi 2027: hoa mai vàng 5 cánh + hoa đào hồng 5 cánh + cánh hoa + bao lì xì + đèn trời bay lên
     const roll = Math.random();
-    const kind = roll < 0.34 ? "mai" : roll < 0.68 ? "petal" : roll < 0.80 ? "lixi" : "gold";
+    const kind = roll < 0.28 ? "mai" : roll < 0.50 ? "dao" : roll < 0.72 ? "petal" : roll < 0.83 ? "lixi" : roll < 0.92 ? "lantern" : "gold";
+    const isLantern = kind === "lantern";
     return {
       kind,
       color: kind === "mai"
-        ? `rgba(255, 214, 78, ${(0.48 + Math.random() * 0.40).toFixed(2)})`
-        : kind === "petal"
-          ? `rgba(255, 148, 178, ${(0.38 + Math.random() * 0.38).toFixed(2)})`
-          : kind === "lixi"
-            ? `rgba(226, 36, 56, ${(0.62 + Math.random() * 0.28).toFixed(2)})`
-            : `rgba(255, 228, 128, ${(0.38 + Math.random() * 0.44).toFixed(2)})`,
+        ? `rgba(255, 214, 78, ${(0.52 + Math.random() * 0.38).toFixed(2)})`
+        : kind === "dao"
+          ? `rgba(255, 152, 184, ${(0.52 + Math.random() * 0.36).toFixed(2)})`
+          : kind === "petal"
+            ? `rgba(255, 174, 198, ${(0.38 + Math.random() * 0.38).toFixed(2)})`
+            : kind === "lixi"
+              ? `rgba(226, 36, 56, ${(0.68 + Math.random() * 0.26).toFixed(2)})`
+              : isLantern
+                ? `rgba(255, 168, 56, ${(0.58 + Math.random() * 0.28).toFixed(2)})`
+                : `rgba(255, 232, 134, ${(0.42 + Math.random() * 0.42).toFixed(2)})`,
       x: Math.random() * (fxW || 1200),
-      y: randomY ? Math.random() * (fxH || 800) : -18,
-      r: kind === "mai" ? (4.6 + Math.random() * 3.4) : kind === "lixi" ? (5.2 + Math.random() * 2.4) : kind === "petal" ? (3.6 + Math.random() * 3.0) : (1.6 + Math.random() * 2.2),
-      vy: 0.40 + Math.random() * 0.80,
-      vx: -0.32 + Math.random() * 0.64,
+      y: randomY ? Math.random() * (fxH || 800) : (isLantern ? (fxH || 800) + 22 : -18),
+      r: kind === "mai" || kind === "dao"
+        ? (4.6 + Math.random() * 3.4)
+        : kind === "lixi"
+          ? (5.2 + Math.random() * 2.4)
+          : isLantern
+            ? (6.4 + Math.random() * 2.8)
+            : kind === "petal"
+              ? (3.6 + Math.random() * 3.0)
+              : (1.6 + Math.random() * 2.2),
+      vy: isLantern ? -(0.34 + Math.random() * 0.36) : (0.38 + Math.random() * 0.78),
+      vx: isLantern ? (-0.14 + Math.random() * 0.28) : (-0.30 + Math.random() * 0.60),
       phase: Math.random() * Math.PI * 2,
-      spin: (Math.random() - 0.5) * 0.032,
-      angle: Math.random() * Math.PI * 2,
+      spin: isLantern ? 0 : (Math.random() - 0.5) * 0.032,
+      angle: isLantern ? 0 : Math.random() * Math.PI * 2,
     };
   }
 
   function spawnTetFirework(customX, customY) {
     const cx = Number.isFinite(customX) ? customX : (0.14 + Math.random() * 0.72) * (fxW || 1200);
-    const cy = Number.isFinite(customY) ? customY : (0.10 + Math.random() * 0.28) * (fxH || 800);
-    const hue = Math.random() < 0.62 ? 44 : Math.random() < 0.5 ? 348 : 16;
-    const n = 18;
-    for (let k = 0; k < n; k++) {
-      const a = (Math.PI * 2 * k) / n + (Math.random() - 0.5) * 0.18;
-      const sp = 0.85 + Math.random() * 1.9;
+    const cy = Number.isFinite(customY) ? customY : (0.09 + Math.random() * 0.28) * (fxH || 800);
+    const palettes = [
+      [44, 24],
+      [352, 44],
+      [338, 48],
+      [46, 152],
+    ];
+    const [hueOuter, hueInner] = palettes[Math.floor(Math.random() * palettes.length)];
+    const outerN = IS_MOBILE_DEVICE ? 16 : 22;
+    for (let k = 0; k < outerN; k++) {
+      const a = (Math.PI * 2 * k) / outerN + (Math.random() - 0.5) * 0.14;
+      const sp = 1.2 + Math.random() * 1.9;
       fxSparks.push({
         x: cx, y: cy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
-        life: 1.0, decay: 0.015 + Math.random() * 0.01, hue,
+        life: 1.0, decay: 0.014 + Math.random() * 0.009, hue: hueOuter,
+      });
+    }
+    const innerN = IS_MOBILE_DEVICE ? 8 : 12;
+    for (let k = 0; k < innerN; k++) {
+      const a = (Math.PI * 2 * k) / innerN + 0.15;
+      const sp = 0.55 + Math.random() * 0.85;
+      fxSparks.push({
+        x: cx, y: cy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        life: 0.95, decay: 0.017 + Math.random() * 0.01, hue: hueInner,
       });
     }
   }
@@ -1042,9 +1221,48 @@
       ctx.arc(Math.cos(a) * d, Math.sin(a) * d, pr, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.fillStyle = "rgba(220, 42, 58, 0.8)";
+    ctx.fillStyle = "rgba(220, 42, 58, 0.85)";
     ctx.beginPath();
     ctx.arc(0, 0, r * 0.26, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawDaoBlossom(ctx, r) {
+    const pr = r * 0.44;
+    const d = r * 0.52;
+    for (let k = 0; k < 5; k++) {
+      const a = (k * Math.PI * 2) / 5;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * d, Math.sin(a) * d, pr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = "rgba(255, 214, 78, 0.92)";
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.26, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawSkyLantern(ctx, r) {
+    const w = r * 1.15;
+    const h = r * 1.45;
+    const grad = ctx.createRadialGradient(0, h * 0.15, r * 0.15, 0, 0, h * 0.85);
+    grad.addColorStop(0, "rgba(255, 244, 178, 0.92)");
+    grad.addColorStop(0.55, "rgba(255, 134, 48, 0.72)");
+    grad.addColorStop(1, "rgba(196, 26, 46, 0.58)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.52, -h * 0.42);
+    ctx.quadraticCurveTo(0, -h * 0.68, w * 0.52, -h * 0.42);
+    ctx.lineTo(w * 0.36, h * 0.44);
+    ctx.lineTo(-w * 0.36, h * 0.44);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 224, 120, 0.65)";
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+    ctx.fillStyle = "rgba(255, 240, 150, 0.95)";
+    ctx.beginPath();
+    ctx.arc(0, h * 0.34, r * 0.16, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -1054,7 +1272,7 @@
     if (typeof isAnyFs === "function" && isAnyFs()) return false;
     if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
     // Ở giao diện Noel: bông tuyết nhỏ rơi dịu nhẹ xuyên suốt toàn web (kể cả khi đang ở trang xem phim không toàn màn hình)
-    if (settings.theme === "noel2027") return true;
+    if (settings.theme === "noel2027" && !isTet2027EraActive()) return true;
     if (!el.watch.hidden || fxIdlePaused) return false;
     return true;
   }
@@ -1102,7 +1320,7 @@
 
   function stepFestiveCanvas(now = 0) {
     if (!fxCtx) return;
-    // Giới hạn 20fps trên điện thoại (50ms) và 30fps trên máy tính (33ms) — tuyết rơi mượt mà vẫn mát máy
+    // Giới hạn 20fps trên điện thoại (50ms) và 30fps trên máy tính (33ms) — hiệu ứng mượt mà vẫn mát máy
     const minInterval = IS_MOBILE_DEVICE ? 50 : 33;
     if (now - lastFxFrame < minInterval) return;
     lastFxFrame = now;
@@ -1116,7 +1334,7 @@
       p.angle += p.spin;
       const outOfBounds = p.vy >= 0
         ? (p.y > fxH + 24 || p.x < -30 || p.x > fxW + 30)
-        : (p.y < -24 || p.x < -30 || p.x > fxW + 30);
+        : (p.y < -28 || p.x < -30 || p.x > fxW + 30);
       if (outOfBounds) {
         fxParticles[i] = spawnParticle(false);
         continue;
@@ -1130,6 +1348,10 @@
         drawSnowCrystal(fxCtx, p.r);
       } else if (p.kind === "mai") {
         drawMaiBlossom(fxCtx, p.r);
+      } else if (p.kind === "dao") {
+        drawDaoBlossom(fxCtx, p.r);
+      } else if (p.kind === "lantern") {
+        drawSkyLantern(fxCtx, p.r);
       } else if (p.kind === "lixi") {
         drawMiniLiXi(fxCtx, p.r);
       } else if (p.kind === "spark4") {
@@ -1164,8 +1386,8 @@
       fxCtx.fill();
     }
 
-    // Hộp quà Giáng Sinh nhiều dạng rơi thi thoảng hiếm khi & sao băng nhẹ trên bầu trời đêm Noel (chỉ trên trang chủ)
-    if (settings.theme === "noel2027" && el.watch.hidden) {
+    // Hộp quà Giáng Sinh nhiều dạng rơi thi thoảng hiếm khi & sao băng nhẹ trên bầu trời đêm Noel (tự xoá từ 01/01/2027)
+    if (settings.theme === "noel2027" && !isTet2027EraActive() && el.watch.hidden) {
       if (now - lastGiftAt > (IS_MOBILE_DEVICE ? 46000 : 36000)) {
         lastGiftAt = now;
         spawnFallingGift();
@@ -6124,7 +6346,7 @@
     job = null; recoveryItem = null; resetPlayer();
     history.replaceState(null, "", location.pathname);
     document.body.classList.remove("is-watching");
-    const copy = THEME_COPY[settings.theme] || THEME_COPY.noel2027;
+    const copy = THEME_COPY[settings.theme] || THEME_COPY[getDefaultThemeName()];
     document.title = copy.docTitle;
     el.watch.hidden = true; el.hero.hidden = false; el.newBtn.hidden = true;
     updateFunCountdown();
