@@ -54,7 +54,7 @@ def _prune_jobs_and_memory(trim_heap: bool = True) -> None:
             if d.is_dir() and re.fullmatch(r"[a-f0-9]{10}", d.name)
         ]
         job_dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
-        max_disk_dirs = 4 if config._IS_RENDER else 64
+        max_disk_dirs = 8 if config._IS_RENDER else 64
         for idx, d in enumerate(job_dirs):
             j_obj = JOBS.get(d.name)
             if j_obj is not None and j_obj.active:
@@ -196,6 +196,7 @@ class UpdateJobVoice(BaseModel):
     ai_voice: str | None = None
     dub_style: str | None = None
     dub_speed: float | None = None
+    trans_style: str | None = None
     current_time: float = 0.0
 
 
@@ -868,34 +869,57 @@ def _find_reusable_job(
     start_at: float = 0.0,
     trans_style: str | None = None,
 ) -> Job | None:
-    """Tìm phiên dịch đã có trên máy chủ cho cùng link video, ngôn ngữ & phong cách dịch để mở lại ngay (không dịch lại từ đầu)."""
+    """Tìm phiên dịch đã có trên máy chủ (RAM hoặc đĩa) cho cùng link video & ngôn ngữ; luôn ưu tiên bản đầy đủ từ 00:00."""
     norm = _normalize_match_url(url)
     if not norm:
         return None
     want_start = max(0.0, float(start_at or 0.0))
     want_style = translator.normalize_trans_style(trans_style) if trans_style is not None else None
-    candidates: list[Job] = []
-    for j in JOBS.values():
+
+    def _matches(j: Job) -> bool:
         if j.status == "error" or j.source_type == "upload":
-            continue
+            return False
         if _normalize_match_url(j.url) != norm:
-            continue
+            return False
         if (j.opts.target_lang or "vi") != (target_lang or "vi"):
-            continue
+            return False
         if want_style is not None and translator.normalize_trans_style(getattr(j.opts, "trans_style", None)) != want_style:
-            continue
-        # Phiên cũ chỉ dùng lại được nếu nó đã bao phủ (hoặc bắt đầu trước/ngay sát) mốc người dùng muốn xem
-        if j.time_offset > want_start + 4.0:
-            continue
+            return False
+        # Khi người dùng muốn xem từ đầu (want_start <= 2s), tuyệt đối KHÔNG trả phiên bị cắt đầu (time_offset > 1.5s)
+        if want_start <= 2.0 and j.time_offset > 1.5:
+            return False
+        if j.time_offset > want_start + 2.0:
+            return False
         if j.status == "stopped" and j.published <= 0:
-            continue
-        candidates.append(j)
+            return False
+        return True
+
+    candidates: list[Job] = [j for j in JOBS.values() if _matches(j)]
+
+    # Nếu chưa có bản đầy đủ từ 00:00 trong RAM → quét thêm các phiên còn lưu trên đĩa (DATA_DIR/*/meta.json)
+    if not any(j.time_offset <= 2.0 for j in candidates):
+        try:
+            cutoff = time.time() - config.JOB_TTL_HOURS * 3600
+            for d in config.DATA_DIR.iterdir():
+                if not d.is_dir() or d.name in JOBS or not re.fullmatch(r"[a-f0-9]{10}", d.name):
+                    continue
+                if d.stat().st_mtime < cutoff or not (d / "meta.json").exists():
+                    continue
+                restored = Job.load_from_disk(d.name)
+                if restored and _matches(restored):
+                    JOBS[restored.id] = restored
+                    candidates.append(restored)
+        except Exception:
+            pass
+
     if not candidates:
         return None
-    # Ưu tiên phiên đang chạy/đã dịch nhiều nhất, sau đó là mới nhất
+
+    # Ưu tiên tuyệt đối bản đầy đủ từ 00:00 (xem lại được mọi đoạn trước đó), sau đó tới phiên đang chạy / đã dịch nhiều đoạn nhất
     def _rank(j: Job):
+        full_from_start = 1 if j.time_offset <= 2.0 else 0
         active_score = 2 if j.status in ("resolving", "processing", "paused") else (1 if j.status == "done" else 0)
-        return (active_score, j.published, j.created)
+        return (full_from_start, active_score, j.published, j.created)
     return max(candidates, key=_rank)
 
 
@@ -1220,6 +1244,7 @@ async def update_job_voice(job_id: str, body: UpdateJobVoice):
         ai_voice=body.ai_voice,
         dub_style=body.dub_style,
         dub_speed=body.dub_speed,
+        trans_style=body.trans_style,
         current_time=body.current_time,
     )
 

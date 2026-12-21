@@ -1132,7 +1132,7 @@ class Job:
         has_voice = dubbed_count > 0 and v_peak > 1e-4
         return voice, ok_flags, has_voice
 
-    # ---------- đổi giọng thuyết minh trực tiếp trong lúc đang xem ----------
+    # ---------- đổi giọng thuyết minh & phong cách dịch phim trực tiếp trong lúc đang xem ----------
     async def update_voice(
         self,
         *,
@@ -1142,8 +1142,13 @@ class Job:
         ai_voice: str | None = None,
         dub_style: str | None = None,
         dub_speed: float | None = None,
+        trans_style: str | None = None,
         current_time: float = 0.0,
     ) -> dict:
+        prev_voice_sig = self.opts.voice_sig()
+        prev_voice_mode = self.opts.voice
+        prev_trans_style = self.opts.trans_style
+
         if voice is not None:
             self.opts.voice = voice
         if female_voice is not None:
@@ -1156,7 +1161,21 @@ class Job:
             self.opts.dub_style = dub_style
         if dub_speed is not None:
             self.opts.dub_speed = dub_speed
+        if trans_style is not None:
+            self.opts.trans_style = trans_style
         self.opts.normalize()
+
+        voice_changed = (self.opts.voice_sig() != prev_voice_sig) or (self.opts.voice != prev_voice_mode)
+        trans_changed = self.opts.trans_style != prev_trans_style
+
+        if trans_changed:
+            st_meta = translator.TRANS_STYLES.get(self.opts.trans_style, {})
+            self.log(f"Đổi phong cách dịch phim trực tiếp: {st_meta.get('short') or self.opts.trans_style} (áp dụng từ đoạn kế tiếp)")
+
+        # Nếu chỉ đổi phong cách dịch phim (giữ nguyên giọng & tốc độ) → lưu ngay và áp dụng cho các đoạn dịch tiếp theo mà không ngắt tiếng hiện tại!
+        if trans_changed and not voice_changed:
+            self.save_snapshot()
+            return self.to_dict(since=len(self.cues))
 
         self.voice_generation += 1
         gen = self.voice_generation
