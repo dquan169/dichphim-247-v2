@@ -47,7 +47,7 @@ class JobOptions:
             self.voice = "auto"
         if self.audio_mode not in ("separate", "duck", "mute"):
             self.audio_mode = "separate"
-        if self.engine not in ("auto", "gemini", "free"):
+        if self.engine not in ("auto", "gemini", "groq", "free"):
             self.engine = "auto"
         if self.female_voice not in tts.VOICE_PRESETS or tts.VOICE_PRESETS[self.female_voice]["gender"] != "female":
             self.female_voice = "hoaimy"
@@ -108,7 +108,12 @@ class Job:
         self.error = self.warning = None
         self.error_code: str | None = None
         self.language = None
-        self.active_engine = "gemini" if (self.opts.engine == "gemini" or (self.opts.engine == "auto" and config.get_gemini_key())) else "whisper"
+        if self.opts.engine == "gemini" or (self.opts.engine == "auto" and config.get_gemini_keys()):
+            self.active_engine = "gemini"
+        elif self.opts.engine == "groq" or (self.opts.engine == "auto" and config.has_groq_key()):
+            self.active_engine = "groq"
+        else:
+            self.active_engine = "whisper"
         self.player_mode = "hls"  # "hls" | "youtube" (Gemini Native YouTube + trình phát YouTube HD chính thức)
         self.youtube_id: str | None = None
         self.cues: list[dict] = []
@@ -649,8 +654,16 @@ class Job:
             self.log(f"Nguồn: {info['extractor']} · {'LIVESTREAM' if info['is_live'] else 'video'} · {info['title']}")
             asyncio.create_task(self._translate_video_title())
             self.save_snapshot()
-            if self.active_engine == "whisper" and self.opts.engine == "auto":
-                self.log("Chưa có GEMINI_API_KEY → dùng chế độ Whisper + Dịch tự động miễn phí")
+            if self.active_engine == "gemini":
+                g_cnt = len(config.get_gemini_keys())
+                q_cnt = len(config.get_groq_keys())
+                if g_cnt > 1 or q_cnt > 0:
+                    fb_txt = f" + dự phòng tự động Groq ({q_cnt} key)" if q_cnt > 0 else ""
+                    self.log(f"Động cơ AI: Gemini xoay vòng {g_cnt} key{fb_txt}")
+            elif self.active_engine == "groq":
+                self.log(f"Động cơ AI: Groq Cloud ({len(config.get_groq_keys())} key · Whisper + LLM)")
+            elif self.active_engine == "whisper" and self.opts.engine == "auto":
+                self.log("Chưa có GEMINI_API_KEY / GROQ_API_KEY → dùng chế độ Whisper + Dịch tự động miễn phí")
             if self.opts.audio_mode == "separate" and self.opts.voice != "off" and not self.use_demucs:
                 self.log("Đang dùng bộ tách giọng nói STFT siêu tốc → tách riêng giọng thoại, giữ nguyên 100% âm thanh nền")
 
@@ -1267,12 +1280,18 @@ class Job:
         gen = self.voice_generation
 
         allow_whisper_fb = translator.whisper_available() and (not config._IS_RENDER or config.ALLOW_RENDER_WHISPER_FALLBACK)
+        has_gemini = bool(config.get_gemini_keys())
+        has_groq = config.has_groq_key()
         use_gemini = (opts_snap.engine == "gemini") or (
-            opts_snap.engine == "auto" and bool(config.get_gemini_key()) and (not allow_whisper_fb or not translator.gemini_in_cooldown())
+            opts_snap.engine == "auto" and has_gemini and (not (has_groq or allow_whisper_fb) or not translator.gemini_in_cooldown())
         )
+        use_groq = (opts_snap.engine == "groq") or (
+            opts_snap.engine == "auto" and has_groq and not translator.groq_in_cooldown()
+        )
+        need_ai_mp3 = use_gemini or use_groq
 
         # Đọc 1 lượt duy nhất bằng PyAV: lấy v_start/a_start + giải mã PCM 44.1k & MP3 16k đã căn khớp sample-exact theo v_start
-        audio, mp3, v_start, a_start = await media.extract_segment_audio(raw, need_ai_mp3=use_gemini)
+        audio, mp3, v_start, a_start = await media.extract_segment_audio(raw, need_ai_mp3=need_ai_mp3)
         av_shift = 0.0
         if a_start is not None and len(audio) > 0:
             diff = float(a_start - v_start)
@@ -1295,15 +1314,16 @@ class Job:
 
         if audio_peak < 0.004:
             # Đoạn hoàn toàn im lặng (intro đen / chuyển cảnh / cuối phim): bỏ qua gọi AI tiết kiệm 2–4s!
-            res = {"language": None, "segments": [], "engine": "gemini" if use_gemini else "whisper"}
-        elif use_gemini:
+            idle_eng = "gemini" if use_gemini else ("groq" if use_groq else "whisper")
+            res = {"language": None, "segments": [], "engine": idle_eng}
+        elif need_ai_mp3:
             if mp3:
                 res = await translator.transcribe_translate(
                     mp3, dur, opts_snap.target_lang, list(self.context),
                     self.info.get("title"), engine=opts_snap.engine, pcm_stereo=audio,
                 )
             else:
-                res = {"language": None, "segments": [], "engine": "gemini"}
+                res = {"language": None, "segments": [], "engine": "gemini" if use_gemini else "groq"}
         else:
             res = await translator.transcribe_translate(
                 b"", dur, opts_snap.target_lang, list(self.context),
@@ -1312,7 +1332,13 @@ class Job:
         mp3 = b""
 
         if res.get("engine"):
+            prev_eng = self.active_engine
             self.active_engine = res["engine"]
+            if prev_eng != self.active_engine:
+                if self.active_engine == "groq":
+                    self.log("Gemini chạm hạn mức → đã tự động dự phòng sang Groq AI (Whisper + LLM)")
+                elif self.active_engine == "gemini" and prev_eng == "groq":
+                    self.log("Khoá Gemini đã sẵn sàng trở lại → tự động quay về Gemini AI")
         if res.get("language"):
             self.language = res["language"]
 

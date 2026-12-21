@@ -250,6 +250,10 @@
     adminSaveMsg: $("#admin-save-msg"),
     cfgForm: $("#config-form"), cancelCfg: $("#cancel-config-btn"), saveCfg: $("#save-config-btn"),
     cfgKey: $("#cfg-gemini-key"), cfgModel: $("#cfg-gemini-model"), cfgKeyBadge: $("#cfg-key-badge"),
+    cfgGeminiPoolNote: $("#cfg-gemini-pool-note"),
+    cfgGroqKey: $("#cfg-groq-key"), cfgGroqBadge: $("#cfg-groq-badge"),
+    cfgGroqWhisper: $("#cfg-groq-whisper-model"), cfgGroqLlm: $("#cfg-groq-llm-model"),
+    cfgGroqPoolNote: $("#cfg-groq-pool-note"), clearGroqBtn: $("#clear-groq-btn"),
     cfgBpBadge: $("#cfg-bp-badge"), cfgBpKey: $("#cfg-bp-key"), cfgBpAppId: $("#cfg-bp-appid"),
     cfgBpAccess: $("#cfg-bp-access"), cfgBpEndpoint: $("#cfg-bp-endpoint"), cfgBpResource: $("#cfg-bp-resource"),
     clearBpBtn: $("#clear-bp-btn"),
@@ -3320,15 +3324,28 @@
         if (el.uploadMaxMb) el.uploadMaxMb.textContent = String(maxUploadMb);
       }
       const hasGemini = Boolean(h.gemini || (h.settings && h.settings.has_gemini_key));
+      const geminiCount = Number(h.gemini_key_count || h.settings?.gemini_key_count || (hasGemini ? 1 : 0));
+      const hasGroq = Boolean(h.groq || (h.settings && h.settings.has_groq_key));
+      const groqCount = Number(h.groq_key_count || h.settings?.groq_key_count || (hasGroq ? 1 : 0));
       byteplusTtsReady = Boolean(h.byteplus_tts || h.settings?.has_byteplus_tts || h.voices?.byteplus_tts);
 
       el.sys.innerHTML = "";
       if (hasGemini) {
-        el.sys.append(chipEl("on", "Gemini AI", "Hệ thống AI trực tuyến · Đã bảo mật trên máy chủ"));
+        const gLabel = geminiCount > 1 ? `Gemini AI · ${geminiCount} key` : "Gemini AI";
+        const gTip = geminiCount > 1
+          ? `Hệ thống AI xoay vòng ${geminiCount} khoá Gemini tự động${hasGroq ? ` + dự phòng Groq (${groqCount} key)` : ""}`
+          : `Hệ thống AI trực tuyến · Đã bảo mật trên máy chủ${hasGroq ? ` · Dự phòng Groq (${groqCount} key)` : ""}`;
+        el.sys.append(chipEl("on", gLabel, gTip));
+      } else if (hasGroq) {
+        const qLabel = groqCount > 1 ? `Groq AI · ${groqCount} key` : "Groq AI";
+        el.sys.append(chipEl("on", qLabel, `Groq Cloud Whisper + LLM trực tuyến (${groqCount} khoá)`));
       } else if (h.whisper) {
         el.sys.append(chipEl("standby", "Whisper AI", "Chế độ nhận dạng giọng nói tự động"));
       } else {
         el.sys.append(chipEl("off", "Đang bảo trì", "Hệ thống AI tạm thời bảo trì"));
+      }
+      if (hasGemini && hasGroq) {
+        el.sys.append(chipEl("on", "Groq Dự phòng", `Tự động chuyển sang Groq Cloud (${groqCount} key) khi Gemini chạm giới hạn 429`));
       }
       const hasSep = Boolean(h.vocal_separation || h.demucs);
       const sepLabel = h.demucs
@@ -3341,7 +3358,7 @@
         el.sys.append(chipEl("on", "BytePlus BV", "API BytePlus Speech chính thức đang kích hoạt cho các giọng BV & BigTTS"));
       }
 
-      if (!hasGemini && !h.whisper) {
+      if (!hasGemini && !hasGroq && !h.whisper) {
         showNotice("<span>Máy chủ AI đang bảo trì ngắn hạn. Vui lòng thử lại sau ít phút.</span>");
       } else {
         el.notice.hidden = true;
@@ -3400,13 +3417,60 @@
   function populateAdminSettings(pub) {
     if (!pub) return;
     el.cfgModel.value = pub.model || "gemini-3.5-flash-lite";
+    const pool = pub.ai_pool || {};
+    const gKeys = Array.isArray(pub.masked_keys) ? pub.masked_keys : (pub.masked_key ? [pub.masked_key] : []);
+    const gCount = Number(pub.gemini_key_count || gKeys.length || 0);
     if (pub.has_gemini_key) {
-      el.cfgKeyBadge.textContent = `Đã bảo mật trên máy chủ (${pub.masked_key || "••••"})`;
+      const preview = gKeys.slice(0, 3).join(", ") + (gKeys.length > 3 ? ` +${gKeys.length - 3}` : "");
+      el.cfgKeyBadge.textContent = gCount > 1
+        ? `Xoay vòng ${gCount} key (${preview})`
+        : `Đã bảo mật (${pub.masked_key || "••••"})`;
       el.cfgKeyBadge.classList.add("active");
     } else {
       el.cfgKeyBadge.textContent = "Chưa gắn key";
       el.cfgKeyBadge.classList.remove("active");
     }
+    if (el.cfgGeminiPoolNote) {
+      if (gCount > 0) {
+        const ready = typeof pool.gemini_ready_keys === "number" ? pool.gemini_ready_keys : gCount;
+        const rot = Number(pool.gemini_rotations || 0);
+        const ok = Number(pool.gemini_ok || 0);
+        el.cfgGeminiPoolNote.textContent =
+          `Đang nạp ${gCount} khoá Gemini (UI: ${pub.ui_gemini_key_count || 0} · Env: ${pub.env_gemini_key_count || 0}) · Sẵn sàng: ${ready}/${gCount} · Thành công: ${ok} · Tự xoay vòng: ${rot} lần.`;
+      } else {
+        el.cfgGeminiPoolNote.textContent =
+          "Hỗ trợ nhiều key cùng lúc (mỗi dòng 1 key hoặc biến GEMINI_API_KEYS / GEMINI_API_KEY_1..20 trên Render). Khi 1 key chạm 429, hệ thống tự xoay sang key kế tiếp trong 0ms.";
+      }
+    }
+
+    const gq = pub.groq || {};
+    const qKeys = Array.isArray(gq.masked_keys) ? gq.masked_keys : (gq.masked_key ? [gq.masked_key] : []);
+    const qCount = Number(gq.key_count || qKeys.length || 0);
+    if (el.cfgGroqBadge) {
+      if (gq.enabled) {
+        const qPrev = qKeys.slice(0, 2).join(", ") + (qKeys.length > 2 ? ` +${qKeys.length - 2}` : "");
+        el.cfgGroqBadge.textContent = qCount > 1 ? `Dự phòng ${qCount} key (${qPrev})` : `Đã bật Groq (${gq.masked_key || "••••"})`;
+      } else {
+        el.cfgGroqBadge.textContent = "Chưa gắn key dự phòng";
+      }
+      el.cfgGroqBadge.classList.toggle("active", Boolean(gq.enabled));
+    }
+    if (el.cfgGroqKey) el.cfgGroqKey.value = "";
+    if (el.cfgGroqWhisper && gq.whisper_model) el.cfgGroqWhisper.value = gq.whisper_model;
+    if (el.cfgGroqLlm && gq.llm_model) el.cfgGroqLlm.value = gq.llm_model;
+    if (el.cfgGroqPoolNote) {
+      if (gq.enabled) {
+        const qReady = typeof pool.groq_ready_keys === "number" ? pool.groq_ready_keys : qCount;
+        const fbCnt = Number(pool.groq_fallbacks || 0);
+        const qOk = Number(pool.groq_ok || 0);
+        el.cfgGroqPoolNote.textContent =
+          `Đang bật ${qCount} khoá Groq dự phòng (UI: ${gq.ui_key_count || 0} · Env: ${gq.env_key_count || 0}) · Sẵn sàng: ${qReady}/${qCount} · Đã dự phòng: ${fbCnt} lần (thành công ${qOk}).`;
+      } else {
+        el.cfgGroqPoolNote.textContent =
+          "Khi tất cả khoá Gemini chạm giới hạn 429 hoặc lỗi, máy chủ tự động chuyển sang Groq Cloud (Whisper + LLM) không tốn RAM Render, rồi tự quay lại Gemini ngay khi hết cooldown.";
+      }
+    }
+
     const bp = pub.byteplus_tts || {};
     if (el.cfgBpBadge) {
       el.cfgBpBadge.textContent = bp.enabled
@@ -3451,6 +3515,7 @@
 
   async function openConfigModal() {
     el.cfgKey.value = "";
+    if (el.cfgGroqKey) el.cfgGroqKey.value = "";
     el.cfgCookiesText.value = "";
     if (el.cfgBpKey) el.cfgBpKey.value = "";
     if (el.cfgBpAccess) el.cfgBpAccess.value = "";
@@ -3544,7 +3609,17 @@
   el.clearKeyBtn.addEventListener("click", async () => {
     try {
       await postAdminSettings({ gemini_api_key: "" });
-      showAdminMsg(el.adminSaveMsg, "Đã xoá key tuỳ chỉnh (quay về biến môi trường máy chủ).", true);
+      showAdminMsg(el.adminSaveMsg, "Đã xoá key Gemini tuỳ chỉnh (quay về biến môi trường máy chủ).", true);
+    } catch (err) {
+      showAdminMsg(el.adminSaveMsg, err.message, false);
+    }
+  });
+
+  el.clearGroqBtn?.addEventListener("click", async () => {
+    if (el.cfgGroqKey) el.cfgGroqKey.value = "";
+    try {
+      await postAdminSettings({ groq_api_key: "" });
+      showAdminMsg(el.adminSaveMsg, "Đã xoá khoá Groq tuỳ chỉnh (quay về biến môi trường máy chủ nếu có).", true);
     } catch (err) {
       showAdminMsg(el.adminSaveMsg, err.message, false);
     }
@@ -3582,6 +3657,7 @@
     try {
       const payload = { gemini_model: el.cfgModel.value };
       const newKey = el.cfgKey.value.trim();
+      const newGroqKey = el.cfgGroqKey ? el.cfgGroqKey.value.trim() : "";
       const newCookies = el.cfgCookiesText.value.trim();
       const bpKey = el.cfgBpKey ? el.cfgBpKey.value.trim() : "";
       const bpAppId = el.cfgBpAppId ? el.cfgBpAppId.value.trim() : "";
@@ -3595,6 +3671,9 @@
       const newPw = el.cfgNewAdminPw ? el.cfgNewAdminPw.value.trim() : "";
 
       if (newKey) payload.gemini_api_key = newKey;
+      if (newGroqKey) payload.groq_api_key = newGroqKey;
+      if (el.cfgGroqWhisper) payload.groq_whisper_model = el.cfgGroqWhisper.value;
+      if (el.cfgGroqLlm) payload.groq_llm_model = el.cfgGroqLlm.value;
       if (newCookies) payload.cookies_text = newCookies;
       if (bpKey) payload.byteplus_api_key = bpKey;
       if (el.cfgBpAppId) payload.byteplus_app_id = bpAppId;
@@ -3609,6 +3688,7 @@
 
       await postAdminSettings(payload);
       el.cfgKey.value = "";
+      if (el.cfgGroqKey) el.cfgGroqKey.value = "";
       el.cfgCookiesText.value = "";
       if (el.cfgBpKey) el.cfgBpKey.value = "";
       if (el.cfgBpAccess) el.cfgBpAccess.value = "";
@@ -4312,7 +4392,9 @@
     if (info.thumbnail && !el.video.poster) el.video.poster = info.thumbnail;
     if ((info.title && info.title !== prevTitle) || (trTitle && trTitle !== prevTitleTr)) persistActiveJob(true);
 
-    const engineLabel = d.player_mode === "youtube" ? "YouTube HD · Gemini AI" : (d.engine === "gemini" ? "Gemini AI" : "Whisper AI");
+    const engineLabel = d.player_mode === "youtube"
+      ? "YouTube HD · Gemini AI"
+      : (d.engine === "gemini" ? "Gemini AI" : (d.engine === "groq" ? "Groq AI (Dự phòng)" : "Whisper AI"));
     const sepTag = d.options.audio_mode === "separate"
       ? (d.demucs ? "Tách giọng Demucs" : "Tách giọng STFT · giữ 100% nền")
       : d.options.audio_mode === "mute" ? "Tắt tiếng gốc" : "Giảm nhỏ tiếng gốc";

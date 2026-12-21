@@ -197,7 +197,12 @@ class AdminLogin(BaseModel):
 
 class UpdateSettings(BaseModel):
     gemini_api_key: str | None = None
+    gemini_api_keys: str | None = None
     gemini_model: str | None = None
+    groq_api_key: str | None = None
+    groq_api_keys: str | None = None
+    groq_whisper_model: str | None = None
+    groq_llm_model: str | None = None
     cookies_text: str | None = None
     google_client_id: str | None = None
     google_client_secret: str | None = None
@@ -307,6 +312,9 @@ async def health():
     pub = config.public_settings()
     return {
         "gemini": pub["has_gemini_key"],
+        "gemini_key_count": pub["gemini_key_count"],
+        "groq": pub["has_groq_key"],
+        "groq_key_count": pub["groq_key_count"],
         "byteplus_tts": pub["has_byteplus_tts"],
         "whisper": translator.whisper_available(),
         "demucs": separation.available(),
@@ -338,6 +346,12 @@ async def voice_preview(preset: str = "hoaimy", style: str = "natural", speed: f
     )
 
 
+def _admin_settings_payload(request: Request) -> dict:
+    data = config.admin_settings(_backend_base_url(request))
+    data["ai_pool"] = translator.get_ai_pool_status()
+    return data
+
+
 # ---------- Khu vực Quản trị CHỈ DÀNH RIÊNG CHO CHỦ SỞ HỮU (khóa mọi truy cập sửa API từ khách) ----------
 @app.get("/api/settings")
 async def get_settings():
@@ -361,7 +375,7 @@ async def admin_login(body: AdminLogin, request: Request):
     tok = auth_store.issue_admin_token()
     return {
         **tok,
-        "settings": config.admin_settings(_backend_base_url(request)),
+        "settings": _admin_settings_payload(request),
     }
 
 
@@ -371,7 +385,7 @@ async def get_admin_settings(
     x_admin_token: str | None = Header(default=None),
 ):
     _require_admin(x_admin_token)
-    return config.admin_settings(_backend_base_url(request))
+    return _admin_settings_payload(request)
 
 
 _BYTEPLUS_ALLOWED_SUFFIXES = (".bytepluses.com", ".bytedance.com", ".volces.com", ".volcengine.com")
@@ -402,7 +416,12 @@ async def update_admin_settings(
         bp_url = _validate_byteplus_url(body.byteplus_tts_url)
         config.save_runtime(
             gemini_api_key=body.gemini_api_key,
+            gemini_api_keys=body.gemini_api_keys,
             gemini_model=body.gemini_model,
+            groq_api_key=body.groq_api_key,
+            groq_api_keys=body.groq_api_keys,
+            groq_whisper_model=body.groq_whisper_model,
+            groq_llm_model=body.groq_llm_model,
             cookies_text=body.cookies_text,
             google_client_id=body.google_client_id,
             google_client_secret=body.google_client_secret,
@@ -419,7 +438,7 @@ async def update_admin_settings(
         raise HTTPException(400, str(e)) from e
     translator.reset_cooldown()
     tts.reset_byteplus_state()
-    return config.admin_settings(_backend_base_url(request))
+    return _admin_settings_payload(request)
 
 
 # ---------- Tài khoản (Google, Facebook, đăng ký/đăng nhập thường hoặc Khách) ----------
@@ -848,11 +867,14 @@ async def create_job(
     if not re.match(r"^https?://", url, re.IGNORECASE):
         raise HTTPException(400, "Không tìm thấy đường dẫn hợp lệ (bắt đầu bằng http:// hoặc https://)")
 
-    has_gemini = bool(config.get_gemini_key())
+    has_gemini = bool(config.get_gemini_keys())
+    has_groq = config.has_groq_key()
     has_whisper = translator.whisper_available()
     if body.engine == "gemini" and not has_gemini:
         raise HTTPException(503, "Máy chủ chưa sẵn sàng Gemini AI. Vui lòng thử lại sau.")
-    if not has_gemini and not has_whisper:
+    if body.engine == "groq" and not has_groq:
+        raise HTTPException(503, "Máy chủ chưa cấu hình khoá Groq AI dự phòng.")
+    if not has_gemini and not has_groq and not has_whisper:
         raise HTTPException(503, "Máy chủ AI đang bảo trì. Vui lòng thử lại sau.")
 
     raw_start = body.start_at if body.start_at > 0 else (body.start_time or 0.0)
@@ -953,11 +975,14 @@ async def create_upload_job(
     engine: str = Form("auto"),
     authorization: str | None = Header(default=None),
 ):
-    has_gemini = bool(config.get_gemini_key())
+    has_gemini = bool(config.get_gemini_keys())
+    has_groq = config.has_groq_key()
     has_whisper = translator.whisper_available()
     if engine == "gemini" and not has_gemini:
         raise HTTPException(503, "Máy chủ chưa sẵn sàng Gemini AI. Vui lòng thử lại sau.")
-    if not has_gemini and not has_whisper:
+    if engine == "groq" and not has_groq:
+        raise HTTPException(503, "Máy chủ chưa cấu hình khoá Groq AI dự phòng.")
+    if not has_gemini and not has_groq and not has_whisper:
         raise HTTPException(503, "Máy chủ AI đang bảo trì. Vui lòng thử lại sau.")
 
     ext = _resolve_upload_ext(file.filename, file.content_type)

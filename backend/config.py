@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 from pathlib import Path
 
@@ -22,10 +23,14 @@ if ENV_FILE.exists():
 SETTINGS_FILE = DATA_DIR / "runtime_settings.json"
 COOKIES_FILE = DATA_DIR / "cookies.txt"
 
-# Gemini – dùng để nhận dạng giọng nói + dịch
+# Gemini – dùng để nhận dạng giọng nói + dịch (hỗ trợ xoay vòng nhiều API key tự động)
 DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 _tb = os.getenv("GEMINI_THINKING_BUDGET")
 GEMINI_THINKING_BUDGET = int(_tb) if _tb not in (None, "") else None
+
+# Groq – dự phòng AI đám mây tự động khi toàn bộ key Gemini chạm giới hạn (0 MB RAM cục bộ!)
+DEFAULT_GROQ_WHISPER_MODEL = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo")
+DEFAULT_GROQ_LLM_MODEL = os.getenv("GROQ_LLM_MODEL", "llama-3.3-70b-versatile")
 
 # Xử lý (tối ưu nghiêm ngặt cho Render Free 512MB RAM / 0.1 vCPU để tuyệt đối không bao giờ OOM khởi động lại)
 _IS_RENDER = bool(os.getenv("RENDER"))
@@ -138,9 +143,9 @@ def verify_admin_secret(candidate: str) -> bool:
 
     # Chỉ cho phép bootstrap bằng GEMINI_API_KEY khi chủ web chưa đặt ADMIN_PASSWORD riêng
     if not env_pw and not rt.get("admin_pw_hash"):
-        gkey = get_gemini_key()
-        if gkey and hmac.compare_digest(cand, gkey):
-            return True
+        for gkey in get_gemini_keys():
+            if gkey and hmac.compare_digest(cand, gkey):
+                return True
 
     return False
 
@@ -150,9 +155,42 @@ def has_custom_admin_password() -> bool:
     return bool(rt.get("admin_pw_hash") or (os.getenv("ADMIN_PASSWORD") or "").strip())
 
 
+def _parse_api_keys(raw) -> list[str]:
+    """Tách danh sách nhiều API key từ chuỗi (xuống dòng, dấu phẩy, chấm phẩy, khoảng trắng) hoặc list và khử trùng lặp."""
+    if not raw:
+        return []
+    items: list[str] = []
+    if isinstance(raw, (list, tuple)):
+        for entry in raw:
+            items.extend(_parse_api_keys(entry))
+    else:
+        for part in re.split(r"[\r\n,;\s]+", str(raw)):
+            k = part.strip().strip('"').strip("'")
+            if k and not k.startswith("#"):
+                items.append(k)
+    seen: set[str] = set()
+    out: list[str] = []
+    for k in items:
+        if k not in seen:
+            seen.add(k)
+            out.append(k)
+    return out
+
+
+def _mask_key(key: str | None) -> str | None:
+    if not key:
+        return None
+    return f"••••{key[-4:]}" if len(key) >= 6 else "••••"
+
+
 def save_runtime(
     gemini_api_key: str | None = None,
+    gemini_api_keys: str | list[str] | None = None,
     gemini_model: str | None = None,
+    groq_api_key: str | None = None,
+    groq_api_keys: str | list[str] | None = None,
+    groq_whisper_model: str | None = None,
+    groq_llm_model: str | None = None,
     cookies_text: str | None = None,
     google_client_id: str | None = None,
     google_client_secret: str | None = None,
@@ -166,14 +204,39 @@ def save_runtime(
     new_admin_password: str | None = None,
 ) -> None:
     data = _load_runtime()
-    if gemini_api_key is not None:
-        key = gemini_api_key.strip()
-        if key:
-            data["gemini_api_key"] = key
+    raw_gemini = gemini_api_keys if gemini_api_keys is not None else gemini_api_key
+    if raw_gemini is not None:
+        parsed_g = _parse_api_keys(raw_gemini)
+        if parsed_g:
+            data["gemini_api_keys"] = parsed_g
+            data["gemini_api_key"] = parsed_g[0]
         else:
+            data.pop("gemini_api_keys", None)
             data.pop("gemini_api_key", None)
     if gemini_model is not None and gemini_model.strip():
         data["gemini_model"] = gemini_model.strip()
+
+    raw_groq = groq_api_keys if groq_api_keys is not None else groq_api_key
+    if raw_groq is not None:
+        parsed_q = _parse_api_keys(raw_groq)
+        if parsed_q:
+            data["groq_api_keys"] = parsed_q
+            data["groq_api_key"] = parsed_q[0]
+        else:
+            data.pop("groq_api_keys", None)
+            data.pop("groq_api_key", None)
+    if groq_whisper_model is not None:
+        gwm = groq_whisper_model.strip()
+        if gwm:
+            data["groq_whisper_model"] = gwm
+        else:
+            data.pop("groq_whisper_model", None)
+    if groq_llm_model is not None:
+        glm = groq_llm_model.strip()
+        if glm:
+            data["groq_llm_model"] = glm
+        else:
+            data.pop("groq_llm_model", None)
 
     for field, val in (
         ("google_client_id", google_client_id),
@@ -215,15 +278,78 @@ def save_runtime(
             COOKIES_FILE.unlink(missing_ok=True)
 
 
+def _ui_gemini_keys(rt: dict | None = None) -> list[str]:
+    data = _load_runtime() if rt is None else rt
+    return _parse_api_keys([data.get("gemini_api_keys"), data.get("gemini_api_key")])
+
+
+def _env_gemini_keys() -> list[str]:
+    sources: list[str] = []
+    for var in ("GEMINI_API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEYS", "GOOGLE_API_KEY"):
+        val = os.getenv(var)
+        if val:
+            sources.append(val)
+    for idx in range(1, 21):
+        val = os.getenv(f"GEMINI_API_KEY_{idx}")
+        if val:
+            sources.append(val)
+    return _parse_api_keys(sources)
+
+
+def get_gemini_keys() -> list[str]:
+    """Trả về toàn bộ danh sách Gemini API key đang xoay vòng (ưu tiên khoá UI trước, nối thêm khoá môi trường dự phòng)."""
+    rt = _load_runtime()
+    return _parse_api_keys([_ui_gemini_keys(rt), _env_gemini_keys()])
+
+
 def get_gemini_key() -> str | None:
-    rt = _load_runtime().get("gemini_api_key")
-    if rt:
-        return rt
-    return os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or None
+    keys = get_gemini_keys()
+    return keys[0] if keys else None
 
 
 def get_gemini_model() -> str:
     return _load_runtime().get("gemini_model") or DEFAULT_GEMINI_MODEL
+
+
+def _ui_groq_keys(rt: dict | None = None) -> list[str]:
+    data = _load_runtime() if rt is None else rt
+    return _parse_api_keys([data.get("groq_api_keys"), data.get("groq_api_key")])
+
+
+def _env_groq_keys() -> list[str]:
+    sources: list[str] = []
+    for var in ("GROQ_API_KEYS", "GROQ_API_KEY"):
+        val = os.getenv(var)
+        if val:
+            sources.append(val)
+    for idx in range(1, 21):
+        val = os.getenv(f"GROQ_API_KEY_{idx}")
+        if val:
+            sources.append(val)
+    return _parse_api_keys(sources)
+
+
+def get_groq_keys() -> list[str]:
+    """Trả về toàn bộ danh sách Groq API key dự phòng (hỗ trợ xoay vòng nhiều key Groq)."""
+    rt = _load_runtime()
+    return _parse_api_keys([_ui_groq_keys(rt), _env_groq_keys()])
+
+
+def get_groq_key() -> str | None:
+    keys = get_groq_keys()
+    return keys[0] if keys else None
+
+
+def has_groq_key() -> bool:
+    return bool(get_groq_keys())
+
+
+def get_groq_whisper_model() -> str:
+    return (_load_runtime().get("groq_whisper_model") or DEFAULT_GROQ_WHISPER_MODEL).strip() or DEFAULT_GROQ_WHISPER_MODEL
+
+
+def get_groq_llm_model() -> str:
+    return (_load_runtime().get("groq_llm_model") or DEFAULT_GROQ_LLM_MODEL).strip() or DEFAULT_GROQ_LLM_MODEL
 
 
 DEFAULT_BYTEPLUS_TTS_URL = "https://voice.ap-southeast-1.bytepluses.com/api/v3/tts/unidirectional"
@@ -300,8 +426,13 @@ def oauth_public_status() -> dict:
 
 def public_settings() -> dict:
     """Thông tin công khai an toàn — tuyệt đối không lộ API key, secret hay cấu hình nhạy cảm cho khách."""
+    g_keys = get_gemini_keys()
+    q_keys = get_groq_keys()
     return {
-        "has_gemini_key": bool(get_gemini_key()),
+        "has_gemini_key": bool(g_keys),
+        "gemini_key_count": len(g_keys),
+        "has_groq_key": bool(q_keys),
+        "groq_key_count": len(q_keys),
         "has_byteplus_tts": has_byteplus_tts(),
         "has_cookies": bool(get_cookies_path()),
         "admin_locked": True,
@@ -314,14 +445,22 @@ def public_settings() -> dict:
 def admin_settings(backend_base: str = "") -> dict:
     """Thông tin đầy đủ CHỈ trả về khi chủ sở hữu đã xác thực Admin."""
     rt = _load_runtime()
-    env_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-    ui_key = rt.get("gemini_api_key")
-    active_key = ui_key or env_key
-    source = "ui" if ui_key else ("env" if env_key else None)
-    masked = f"••••{active_key[-4:]}" if active_key and len(active_key) >= 6 else ("••••" if active_key else None)
+    ui_g = _ui_gemini_keys(rt)
+    env_g = _env_gemini_keys()
+    all_g = _parse_api_keys([ui_g, env_g])
+    source = "ui+env" if (ui_g and env_g) else ("ui" if ui_g else ("env" if env_g else None))
+    masked = _mask_key(all_g[0]) if all_g else None
+    masked_list = [m for m in (_mask_key(k) for k in all_g) if m]
+
+    ui_q = _ui_groq_keys(rt)
+    env_q = _env_groq_keys()
+    all_q = _parse_api_keys([ui_q, env_q])
+    q_masked = _mask_key(all_q[0]) if all_q else None
+    q_masked_list = [m for m in (_mask_key(k) for k in all_q) if m]
+
     bp = get_byteplus_tts()
     bp_secret = bp["api_key"] or bp["access_key"]
-    bp_masked = f"••••{bp_secret[-4:]}" if bp_secret and len(bp_secret) >= 6 else ("••••" if bp_secret else None)
+    bp_masked = _mask_key(bp_secret)
     bp_mode = "api_key" if bp["api_key"] else ("app_key" if (bp["app_id"] and bp["access_key"]) else None)
     cookies_path = get_cookies_path()
     cookies_lines = 0
@@ -337,10 +476,24 @@ def admin_settings(backend_base: str = "") -> dict:
     ffid, ffsec = get_facebook_oauth()
     base = (PUBLIC_BACKEND_URL or backend_base or "https://dichphim-live.onrender.com").rstrip("/")
     return {
-        "has_gemini_key": bool(active_key),
+        "has_gemini_key": bool(all_g),
+        "gemini_key_count": len(all_g),
+        "ui_gemini_key_count": len(ui_g),
+        "env_gemini_key_count": len(env_g),
         "key_source": source,
         "masked_key": masked,
+        "masked_keys": masked_list,
         "model": get_gemini_model(),
+        "groq": {
+            "enabled": bool(all_q),
+            "key_count": len(all_q),
+            "ui_key_count": len(ui_q),
+            "env_key_count": len(env_q),
+            "masked_key": q_masked,
+            "masked_keys": q_masked_list,
+            "whisper_model": get_groq_whisper_model(),
+            "llm_model": get_groq_llm_model(),
+        },
         "byteplus_tts": {
             "enabled": has_byteplus_tts(),
             "auth_mode": bp_mode,
