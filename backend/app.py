@@ -892,6 +892,10 @@ def _find_reusable_job(
             return False
         if j.status == "stopped" and j.published <= 0:
             return False
+        if j.published >= 2 and len(j.cues) == 0 and j.segments and all(
+            s.get("status") == "failed" for s in j.segments[:j.published]
+        ):
+            return False
         return True
 
     candidates: list[Job] = [j for j in JOBS.values() if _matches(j)]

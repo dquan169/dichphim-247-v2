@@ -37,8 +37,8 @@ _IS_RENDER = bool(os.getenv("RENDER"))
 
 # Whisper dự phòng khi chưa có GEMINI_API_KEY hoặc người dùng chọn chế độ miễn phí (trên Render Free bắt buộc dùng tiny)
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "tiny" if _IS_RENDER else "base")
-# Trên Render Free 512MB, không tự nạp Whisper nặng ~290MB khi Gemini chỉ chạm giới hạn tạm thời (tránh OOM sập toàn bộ phiên đang xem)
-ALLOW_RENDER_WHISPER_FALLBACK = os.getenv("ALLOW_RENDER_WHISPER_FALLBACK", "0") == "1"
+# Trên Render Free 512MB, chỉ nạp Whisper tiny dự phòng khẩn cấp khi TOÀN BỘ Gemini + Groq cạn hạn mức VÀ RAM còn an toàn (< 325 MB), tự giải phóng sau 60s rỗi
+ALLOW_RENDER_WHISPER_FALLBACK = os.getenv("ALLOW_RENDER_WHISPER_FALLBACK", "1") == "1"
 
 CONCURRENCY = int(os.getenv("CONCURRENCY", "2" if _IS_RENDER else "6"))
 CPU_CONCURRENCY = int(os.getenv("CPU_CONCURRENCY", "1" if _IS_RENDER else str(max(2, min(4, os.cpu_count() or 2)))))

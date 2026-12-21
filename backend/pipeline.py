@@ -151,6 +151,7 @@ class Job:
                            and separation.available())
         self.separation_engine = separation.engine_name()
         self._title_tr_started = False
+        self._consecutive_ai_fails = 0
         if not restored:
             self.write_playlist()
 
@@ -860,6 +861,8 @@ class Job:
 
     async def resume(self) -> bool:
         self.last_access = time.time()
+        self._consecutive_ai_fails = 0
+        self.warning = None
         if not self.stopped and self.paused:
             self.paused = False
             self._resume_proc()
@@ -1279,18 +1282,44 @@ class Job:
             seg["status"] = "processing"
             t0 = time.time()
             try:
-                n_lines = await self._process_inner(seg, raw, out)
+                try:
+                    n_lines = await self._process_inner(seg, raw, out)
+                except Exception as first_err:
+                    if self.stopped or self.paused:
+                        raise
+                    wait_s, _ = translator.earliest_recovery_wait(
+                        include_gemini=bool(config.get_gemini_keys()),
+                        include_groq=config.has_groq_key(),
+                    )
+                    retry_sleep = min(22.0, max(3.0, (wait_s + 0.5) if (wait_s and wait_s > 0) else 5.0))
+                    self.log(f"Đoạn {i + 1}: tạm thử lại sau {retry_sleep:.0f}s ({str(first_err)[:90]})")
+                    await asyncio.sleep(retry_sleep)
+                    if self.stopped:
+                        return
+                    await self._pause_event.wait()
+                    n_lines = await self._process_inner(seg, raw, out)
                 seg["status"] = "done"
+                self._consecutive_ai_fails = 0
+                if self.warning and n_lines > 0:
+                    self.warning = None
                 self.log(f"Đoạn {i + 1}: {n_lines} câu thoại · {time.time() - t0:.1f}s")
             except Exception as e:
                 log.exception("segment %s failed", i)
                 seg["status"] = "failed"
                 seg["has_voice"] = False
                 seg["has_embedded_bg"] = True
+                self._consecutive_ai_fails += 1
                 err_msg = str(e).strip() or e.__class__.__name__
                 self.warning = err_msg
                 self.log(f"Đoạn {i + 1}: lỗi ({err_msg[:140]}) → giữ âm thanh gốc")
                 shutil.copyfile(raw, out)
+                if self._consecutive_ai_fails >= 3 and not self.stopped and not self.paused:
+                    self.warning = (
+                        "AI đám mây tạm nghỉ hạn mức — đã tự tạm dừng dịch để không bỏ sót thoại & thuyết minh. "
+                        "Hãy đợi ít giây rồi bấm «Tiếp tục dịch»."
+                    )
+                    self.log(self.warning)
+                    await self.pause()
             finally:
                 # Xoá đoạn thô raw/seg_*.ts ngay sau khi đã xuất sang out/ để tiết kiệm 50% RAM page-cache & ổ đĩa tạm trên Render
                 if raw.name.startswith("seg_") and out.exists():

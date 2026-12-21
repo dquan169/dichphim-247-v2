@@ -116,24 +116,26 @@ _MT_CLIENT: httpx.AsyncClient | None = None
 GEMINI_MODEL_CHAIN = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
     "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-3-flash-preview",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
-    "gemini-3.6-flash",
-    "gemini-3.8-flash",
     "gemini-4-hydrogen",
 ]
 
-# Danh sách mô hình được hỗ trợ chính thức trên Vertex AI Express Mode (khoá đầu AQ.)
+# Danh sách mô hình hoạt động chính thức trên Vertex AI Express Mode (khoá đầu AQ.)
 VERTEX_EXPRESS_MODEL_CHAIN = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-4-hydrogen",
     "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-3-flash-preview",
-    "gemini-3.8-flash",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
 ]
 
 GROQ_WHISPER_MODEL_CHAIN = [
@@ -192,14 +194,14 @@ def _parse_duration_token_sec(raw: str | None) -> float | None:
 
 def _parse_retry_after_sec(
     text: str,
-    default_sec: float = 45.0,
+    default_sec: float = 25.0,
     header_val: str | None = None,
     reset_hdr: str | None = None,
 ) -> float:
     for hdr in (header_val, reset_hdr):
         parsed = _parse_duration_token_sec(hdr)
         if parsed is not None:
-            return min(3600.0, max(2.0, parsed))
+            return min(300.0, max(2.0, parsed))
     s = str(text or "")
     # Hỗ trợ cả thông báo của Gemini ("Please retry in 34.2s") lẫn Groq ("Please try again in 1m24.5s")
     m = re.search(
@@ -210,18 +212,26 @@ def _parse_retry_after_sec(
     if m:
         parsed = _parse_duration_token_sec(m.group(1))
         if parsed is not None:
-            return min(3600.0, max(2.0, parsed))
+            return min(300.0, max(2.0, parsed))
     m2 = re.search(r'retryDelay["\']?\s*[:=]\s*["\']?(\d+(?:\.\d+)?)s', s, re.IGNORECASE)
     if m2:
-        return min(3600.0, max(2.0, float(m2.group(1))))
+        return min(300.0, max(2.0, float(m2.group(1))))
     return default_sec
 
 
 def _is_daily_quota_error(err_txt: str) -> bool:
+    """Chỉ xác nhận hạn mức NGÀY (RPD/ASD) khi thông báo lỗi nói rõ 'per day / daily / rpd'
+    (tuyệt đối KHÔNG nhầm lỗi RPM theo phút chứa 'FreeTier' hoặc 'exceeded your current quota' thành phạt 30 phút!).
+    """
     low = (err_txt or "").lower()
+    if any(k in low for k in (
+        "perminute", "per minute", "requests per minute", "tokens per minute",
+        "rpm", "tpm", "per second", "qpm",
+    )):
+        return False
     return any(k in low for k in (
-        "perday", "per day", "freetier", "exceeded your current quota",
-        "daily limit", "rpd", "tokens per day", "requests per day", "audio seconds per day",
+        "perday", "per day", "daily limit", "rpd",
+        "tokens per day", "requests per day", "audio seconds per day",
     ))
 
 
@@ -283,15 +293,23 @@ def _get_groq_client() -> httpx.AsyncClient:
     return _GROQ_CLIENT
 
 
-def _gemini_gen_config(model_name: str, temperature: float = 0.22) -> types.GenerateContentConfig:
-    """Cấu hình sinh JSON tối ưu độ trễ cho từng thế hệ Gemini (3.5-lite/3.6 dùng MINIMAL, 3.8/4 dùng LOW tránh 400)."""
+def _gemini_gen_config(
+    model_name: str,
+    temperature: float = 0.25,
+    *,
+    minimal: bool = False,
+) -> types.GenerateContentConfig:
+    """Cấu hình sinh JSON tối ưu độ trễ & tương thích cả AI Studio lẫn Vertex Express Mode."""
+    if minimal:
+        return types.GenerateContentConfig(response_mime_type="application/json")
+
     cfg: dict = dict(
         response_mime_type="application/json",
         response_schema=SCHEMA,
     )
     m = (model_name or "").lower()
-    # Gemini 3.5+ / 3.6+ / 3.8+ / 4.x đã ngừng dùng temperature; chỉ gửi cho bản 2.0 / 2.5 / 3.1
-    if "2.0" in m or "2.5" in m or "3.1" in m:
+    # Chỉ gửi temperature cho thế hệ 2.0 / 2.5 (Gemini 3.x / 4.x đã bỏ tham số sampling này và có thể trả 400 trên Vertex)
+    if "2.0" in m or "2.5" in m:
         cfg["temperature"] = temperature
 
     budget = config.GEMINI_THINKING_BUDGET
@@ -301,8 +319,7 @@ def _gemini_gen_config(model_name: str, temperature: float = 0.22) -> types.Gene
         cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
     elif any(k in m for k in ("3.8-flash", "3.7-flash", "gemini-4")):
         cfg["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
-    elif "3." in m:
-        cfg["thinking_config"] = types.ThinkingConfig(thinking_level="MINIMAL")
+    # Lưu ý: gemini-3.5-flash-lite / 3.1-flash-lite / 3.5-flash đã mặc định mức suy luận nhanh nhất (MINIMAL) nên không cần ép thinking_level tránh 400!
     return types.GenerateContentConfig(**cfg)
 
 _HALLUCINATION_RE_STRS = (
@@ -815,7 +832,10 @@ async def verify_ai_keys() -> dict:
             if is_vertex:
                 # Vertex AI Express Mode (AQ.…): kiểm tra miễn phí qua countTokens trên endpoint toàn cầu aiplatform.googleapis.com
                 r = None
-                for probe_model in ("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-3-flash-preview", "gemini-2.0-flash"):
+                for probe_model in (
+                    "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash",
+                    "gemini-3-flash-preview", "gemini-3.8-flash", "gemini-2.5-flash-lite",
+                ):
                     r = await hc.post(
                         f"https://aiplatform.googleapis.com/v1/publishers/google/models/{probe_model}:countTokens",
                         headers={"x-goog-api-key": entry["key"], "Content-Type": "application/json"},
@@ -1031,39 +1051,43 @@ Context (keep character pronouns, names, and dramatic tone consistent):
 
 _GEMINI_KEY_ERR_HINTS = (
     "api_key_invalid", "api key not valid", "api_key_expired", "api key expired",
-    "api_key_service_blocked", "permission_denied", "api_key", "leaked", "suspended",
-    "billing", "disabled", "unregistered", "user location is not supported",
-    "failed_precondition", "not enabled", "blocked",
+    "api_key_service_blocked", "api_key", "leaked", "suspended",
+    "billing", "unregistered", "user location is not supported",
 )
 _GEMINI_MODEL_ERR_HINTS = (
-    "not found", "is not supported", "deprecated", "unknown model", "invalid model",
-    "does not exist", "thinking", "models/", "no longer available",
+    "not found", "deprecated", "retired", "unknown model", "invalid model",
+    "does not exist", "no longer available",
+)
+_GEMINI_CFG_RETRY_HINTS = (
+    "thinking", "temperature", "propertyordering", "response_schema", "schema",
+    "invalid_argument", "unsupported", "is not supported",
 )
 
 
 def _handle_gemini_client_error(e: errors.ClientError, key_idx: int, key: str, fp: str, model_name: str) -> None:
-    """Cập nhật cooldown thông minh theo từng khoá hoặc cặp (key, model) mà KHÔNG làm hỏng model của các khoá khoẻ khác."""
+    """Cập nhật cooldown thông minh theo từng khoá hoặc cặp (key, model) mà KHÔNG làm hỏng model hay khoá khoẻ khác."""
     now = time.time()
     err_txt = str(e)
     tag = _key_tag(key_idx, key)
     backend = _gemini_backend_for_key(key)
     low = err_txt.lower()
 
+    is_explicit_key_err = any(h in low for h in _GEMINI_KEY_ERR_HINTS)
     is_model_access_403 = (
         e.code == 403
-        and any(h in low for h in ("publisher model", "not enabled for express", "not supported in express", "does not have access to"))
-        and not any(h in low for h in ("api key", "api_key", "leaked", "suspended", "billing", "location"))
+        and not is_explicit_key_err
+        and any(h in low for h in ("publisher model", "not enabled for express", "not supported in express", "does not have access to", "model"))
     )
-    if is_model_access_403 or e.code == 404 or (e.code == 400 and any(h in low for h in _GEMINI_MODEL_ERR_HINTS)):
+    if is_model_access_403 or e.code == 404 or (e.code == 400 and not is_explicit_key_err and any(h in low for h in _GEMINI_MODEL_ERR_HINTS)):
         with _pool_lock:
             _gemini_model_dead[(backend, model_name)] = now + 86400.0
             _ai_stats["gemini_rotations"] += 1
         log.warning("Mô hình %s không khả dụng trên %s (%s) → chuyển mô hình kế tiếp", model_name, backend, e.code)
         return
 
-    if e.code in (401, 403) or (e.code == 400 and any(h in low for h in _GEMINI_KEY_ERR_HINTS)):
-        is_perm = e.code in (401, 403) or any(h in low for h in ("invalid", "expired", "leaked", "suspended", "permission", "billing", "location", "disabled", "blocked"))
-        cool = 86400.0 if is_perm else 600.0
+    if e.code == 401 or (e.code == 403 and is_explicit_key_err) or (e.code == 400 and is_explicit_key_err):
+        is_perm = e.code == 401 or any(h in low for h in ("invalid", "expired", "leaked", "suspended", "billing", "location", "unregistered"))
+        cool = 86400.0 if is_perm else 300.0
         with _pool_lock:
             _gemini_key_cooldown[fp] = now + cool
             _ai_stats["gemini_rotations"] += 1
@@ -1071,9 +1095,18 @@ def _handle_gemini_client_error(e: errors.ClientError, key_idx: int, key: str, f
         log.warning("Khoá Gemini %s [%s] không hợp lệ / bị từ chối (%s) → cô lập khoá này & xoay sang khoá kế tiếp", tag, backend, e.code)
         return
 
+    if e.code == 403:
+        # 403 không nêu rõ lỗi khoá (ví dụ quyền dự án/endpoint tạm thời trên một mô hình) → chỉ nghỉ ngắn 300s trên cặp (key, model) thay vì khoá cả key 24h
+        with _pool_lock:
+            _gemini_pair_cooldown[(fp, model_name)] = now + 300.0
+            _ai_stats["gemini_rotations"] += 1
+        _record_key_err(_gemini_key_health, fp, 403, f"HTTP 403 ({model_name})")
+        log.warning("Gemini %s · %s [%s] trả 403 → tạm nghỉ cặp này 300s & thử khoá/mô hình kế tiếp", tag, model_name, backend)
+        return
+
     if e.code == 429:
         is_daily = _is_daily_quota_error(err_txt)
-        cool = 1800.0 if is_daily else _parse_retry_after_sec(err_txt, default_sec=45.0)
+        cool = 600.0 if is_daily else min(60.0, _parse_retry_after_sec(err_txt, default_sec=25.0))
         with _pool_lock:
             _gemini_pair_cooldown[(fp, model_name)] = now + cool
             _ai_stats["gemini_rotations"] += 1
@@ -1082,7 +1115,7 @@ def _handle_gemini_client_error(e: errors.ClientError, key_idx: int, key: str, f
         return
 
     with _pool_lock:
-        _gemini_pair_cooldown[(fp, model_name)] = now + 45.0
+        _gemini_pair_cooldown[(fp, model_name)] = now + 30.0
         _ai_stats["gemini_rotations"] += 1
     _record_key_err(_gemini_key_health, fp, e.code, f"HTTP {e.code}")
     log.warning("Gemini %s · %s lỗi %s → thử key/model kế tiếp", tag, model_name, e.code)
@@ -1111,7 +1144,7 @@ async def _gemini_transcribe_translate(
         return {"language": None, "segments": [], "engine": "gemini"}
 
     style = normalize_trans_style(trans_style)
-    contents = [types.Part.from_bytes(data=audio_mp3, mime_type="audio/mp3"),
+    contents = [types.Part.from_bytes(data=audio_mp3, mime_type="audio/mpeg"),
                 _prompt(duration, target, context, title, trans_style=style)]
     has_groq = config.has_groq_key() and not groq_in_cooldown()
     # Khi đã gắn Groq dự phòng khoẻ, giới hạn thời gian thử Gemini gọn (~26s) để chuyển mượt sang Groq không giật hình
@@ -1133,14 +1166,33 @@ async def _gemini_transcribe_translate(
         gen_cfg = _gemini_gen_config(model_name, temperature=0.28)
         req_timeout = min(per_req_cap, max(7.0, deadline - now))
         try:
-            resp = await asyncio.wait_for(
-                _client_for_key(key).aio.models.generate_content(
-                    model=model_name, contents=contents,
-                    config=gen_cfg),
-                timeout=req_timeout)
-            data = json.loads(resp.text or "{}")
-            if isinstance(data, list):
-                data = data[0] if data and isinstance(data[0], dict) else {}
+            try:
+                resp = await asyncio.wait_for(
+                    _client_for_key(key).aio.models.generate_content(
+                        model=model_name, contents=contents,
+                        config=gen_cfg),
+                    timeout=req_timeout)
+            except errors.ClientError as e400:
+                low400 = str(e400).lower()
+                if (
+                    e400.code == 400
+                    and not any(h in low400 for h in _GEMINI_KEY_ERR_HINTS)
+                    and not any(h in low400 for h in _GEMINI_MODEL_ERR_HINTS)
+                    and any(h in low400 for h in _GEMINI_CFG_RETRY_HINTS)
+                ):
+                    # Mô hình từ chối schema/thinking/temperature → thử lại ngay với cấu hình JSON tối giản!
+                    resp = await asyncio.wait_for(
+                        _client_for_key(key).aio.models.generate_content(
+                            model=model_name, contents=contents,
+                            config=_gemini_gen_config(model_name, minimal=True)),
+                        timeout=min(per_req_cap, max(7.0, deadline - time.time())))
+                else:
+                    raise
+            raw_text = (resp.text or "").strip()
+            data = _extract_json_object(raw_text) if raw_text else {}
+            if not data and raw_text:
+                parsed_any = json.loads(raw_text)
+                data = parsed_any[0] if isinstance(parsed_any, list) and parsed_any and isinstance(parsed_any[0], dict) else (parsed_any if isinstance(parsed_any, dict) else {})
             cleaned = []
             for s in data.get("segments") or []:
                 raw_txt = str(s.get("text") or "")
@@ -1335,15 +1387,34 @@ Context (keep character pronouns, names, and dramatic tone consistent):
         req_timeout = min(40.0, max(10.0, deadline - now))
 
         try:
-            resp = await asyncio.wait_for(
-                _client_for_key(key).aio.models.generate_content(
-                    model=model_name, contents=contents,
-                    config=gen_cfg),
-                timeout=req_timeout,
-            )
-            data = json.loads(resp.text or "{}")
-            if isinstance(data, list):
-                data = data[0] if data and isinstance(data[0], dict) else {}
+            try:
+                resp = await asyncio.wait_for(
+                    _client_for_key(key).aio.models.generate_content(
+                        model=model_name, contents=contents,
+                        config=gen_cfg),
+                    timeout=req_timeout,
+                )
+            except errors.ClientError as e400:
+                low400 = str(e400).lower()
+                if (
+                    e400.code == 400
+                    and not any(h in low400 for h in _GEMINI_KEY_ERR_HINTS)
+                    and not any(h in low400 for h in _GEMINI_MODEL_ERR_HINTS)
+                    and any(h in low400 for h in _GEMINI_CFG_RETRY_HINTS)
+                ):
+                    resp = await asyncio.wait_for(
+                        _client_for_key(key).aio.models.generate_content(
+                            model=model_name, contents=contents,
+                            config=_gemini_gen_config(model_name, minimal=True)),
+                        timeout=min(40.0, max(10.0, deadline - time.time())),
+                    )
+                else:
+                    raise
+            raw_text = (resp.text or "").strip()
+            data = _extract_json_object(raw_text) if raw_text else {}
+            if not data and raw_text:
+                parsed_any = json.loads(raw_text)
+                data = parsed_any[0] if isinstance(parsed_any, list) and parsed_any and isinstance(parsed_any[0], dict) else (parsed_any if isinstance(parsed_any, dict) else {})
             raw_segs = data.get("segments") or []
 
             # Chuẩn hoá mốc thời gian: xử lý mượt cả khi Gemini trả mốc tương đối (0..dur) lẫn mốc tuyệt đối (start_s..end_s)
@@ -1957,25 +2028,47 @@ async def _free_translate_lines(
     joined = "\n".join(prepped)
     raw_out: list[str] = []
     hc = _get_mt_client()
-    r = await hc.get(
-        "https://clients5.google.com/translate_a/t",
-        params={"client": "dict-chrome-ex", "sl": "auto", "tl": tl, "q": joined},
-    )
-    r.raise_for_status()
-    payload = r.json()
-    first = payload[0]
-    translated_block = first[0] if isinstance(first, list) else str(first)
-    parts = [p.strip() for p in translated_block.split("\n")]
-    if len(parts) == len(texts):
-        raw_out = parts
-    else:
-        for p in prepped:
-            ri = await hc.get(
-                "https://clients5.google.com/translate_a/t",
-                params={"client": "dict-chrome-ex", "sl": "auto", "tl": tl, "q": p},
-            )
-            pi = ri.json()[0]
-            raw_out.append((pi[0] if isinstance(pi, list) else str(pi)).strip())
+
+    async def _gtx_translate(q_text: str) -> str:
+        rg = await hc.get(
+            "https://translate.googleapis.com/translate_a/single",
+            params={"client": "gtx", "sl": "auto", "tl": tl, "dt": "t", "q": q_text},
+        )
+        rg.raise_for_status()
+        dg = rg.json()
+        return "".join(seg[0] for seg in (dg[0] or []) if seg and seg[0]).strip()
+
+    try:
+        r = await hc.get(
+            "https://clients5.google.com/translate_a/t",
+            params={"client": "dict-chrome-ex", "sl": "auto", "tl": tl, "q": joined},
+        )
+        r.raise_for_status()
+        payload = r.json()
+        first = payload[0]
+        translated_block = first[0] if isinstance(first, list) else str(first)
+        parts = [p.strip() for p in translated_block.split("\n")]
+        if len(parts) == len(texts):
+            raw_out = parts
+        else:
+            for p in prepped:
+                ri = await hc.get(
+                    "https://clients5.google.com/translate_a/t",
+                    params={"client": "dict-chrome-ex", "sl": "auto", "tl": tl, "q": p},
+                )
+                ri.raise_for_status()
+                pi = ri.json()[0]
+                raw_out.append((pi[0] if isinstance(pi, list) else str(pi)).strip())
+    except Exception:
+        # Dự phòng tức thì sang translate.googleapis.com (gtx) nếu clients5 tạm lỗi
+        raw_out = []
+        block = await _gtx_translate(joined)
+        parts = [p.strip() for p in block.split("\n")]
+        if len(parts) == len(texts):
+            raw_out = parts
+        else:
+            for p in prepped:
+                raw_out.append(await _gtx_translate(p))
 
     if target == "vi":
         return [_polish_vi_dub(tr, src, is_historical, trans_style=trans_style) for tr, src in zip(raw_out, texts)]
@@ -2065,12 +2158,24 @@ def _handle_groq_http_error(
         headers.get("x-ratelimit-reset-requests") or headers.get("x-ratelimit-reset-tokens")
         if headers else None
     )
-    if status in (401, 403):
+    if status == 401:
         with _pool_lock:
             _groq_key_cooldown[fp] = now + 86400.0
             _ai_stats["groq_rotations"] += 1
-        _record_key_err(_groq_key_health, fp, status, f"HTTP {status}: khoá không hợp lệ", invalid=True)
-        log.warning("Khoá Groq %s không hợp lệ / bị từ chối (%s, %s) → cô lập & chuyển khoá Groq kế tiếp", tag, status, stage)
+        _record_key_err(_groq_key_health, fp, status, "HTTP 401: khoá không hợp lệ", invalid=True)
+        log.warning("Khoá Groq %s không hợp lệ (401, %s) → cô lập & chuyển khoá Groq kế tiếp", tag, stage)
+        return
+    if status == 403:
+        is_key_banned = any(k in low for k in ("invalid_api_key", "deactivated", "revoked", "suspended", "organization_restricted", "account"))
+        cool = 1800.0 if is_key_banned else 90.0
+        with _pool_lock:
+            if is_key_banned:
+                _groq_key_cooldown[fp] = now + cool
+            else:
+                _groq_pair_cooldown[(fp, model_name)] = now + cool
+            _ai_stats["groq_rotations"] += 1
+        _record_key_err(_groq_key_health, fp, 403, f"HTTP 403 ({stage}, nghỉ {int(cool)}s)", invalid=is_key_banned)
+        log.warning("Groq %s trả 403 (%s, nghỉ %.0fs) → chuyển khoá Groq kế tiếp", tag, stage, cool)
         return
     if status == 404 or (status == 400 and any(k in low for k in ("model_not_found", "decommissioned", "does not exist", "not supported"))):
         with _pool_lock:
@@ -2080,9 +2185,9 @@ def _handle_groq_http_error(
         return
     if status == 429:
         is_daily = _is_daily_quota_error(body_text)
-        cool = 1800.0 if is_daily else _parse_retry_after_sec(
-            body_text, default_sec=35.0, header_val=retry_after_hdr, reset_hdr=reset_hdr
-        )
+        cool = 600.0 if is_daily else min(300.0, _parse_retry_after_sec(
+            body_text, default_sec=25.0, header_val=retry_after_hdr, reset_hdr=reset_hdr
+        ))
         with _pool_lock:
             _groq_pair_cooldown[(fp, model_name)] = now + cool
             _ai_stats["groq_rotations"] += 1
@@ -2090,7 +2195,7 @@ def _handle_groq_http_error(
         log.warning("Groq %s · %s chạm giới hạn 429 (%s, nghỉ %.0fs) → xoay khoá/mô hình Groq kế tiếp", tag, model_name, stage, cool)
         return
     with _pool_lock:
-        _groq_pair_cooldown[(fp, model_name)] = now + 45.0
+        _groq_pair_cooldown[(fp, model_name)] = now + 30.0
         _ai_stats["groq_rotations"] += 1
     _record_key_err(_groq_key_health, fp, status, f"HTTP {status} ({stage})")
     log.warning("Groq %s · %s lỗi %s (%s) → thử khoá/mô hình Groq kế tiếp", tag, model_name, status, stage)
@@ -2513,7 +2618,8 @@ async def transcribe_translate(
 
     # Chế độ tự động (auto):
     # 1) Xoay vòng toàn bộ khoá Gemini -> 2) Tự động dự phòng mượt sang Groq Cloud (Whisper + LLM)
-    # -> 3) Nếu cả 2 vừa nghỉ ngắn (<= 18s), tự chờ hồi phục để KHÔNG rớt đoạn phim -> 4) Whisper cục bộ (nếu được phép)
+    # -> 3) Nếu cả 2 vừa nghỉ ngắn (<= 65s trên Render / không có Whisper), tự chờ hồi phục để KHÔNG rớt thoại
+    # -> 4) Dự phòng khẩn cấp sang Whisper cục bộ (trên Render có khoá an toàn RAM < 325 MB + tự giải phóng khi rỗi)
     async def _try_cloud_once() -> tuple[dict | None, Exception | None]:
         last_err: Exception | None = None
         if has_gemini and not gemini_in_cooldown():
@@ -2558,14 +2664,15 @@ async def transcribe_translate(
     if res is not None:
         return res
 
-    # Nếu không được phép dùng Whisper cục bộ (Render Free) và toàn bộ đám mây vừa vào cooldown ngắn (<= 18s) → chờ ngắn và thử lại!
-    if (has_gemini or has_groq) and not allow_whisper_fallback:
+    # Nếu toàn bộ đám mây vừa vào cooldown RPM ngắn → ưu tiên chờ hồi phục (tối đa 65s) để giữ chất lượng cao & 0 MB RAM!
+    if has_gemini or has_groq:
         all_cloud_cooling = (not has_gemini or gemini_in_cooldown()) and (not has_groq or groq_in_cooldown())
         if all_cloud_cooling:
             wait_s, next_prov = earliest_recovery_wait(include_gemini=has_gemini, include_groq=has_groq)
-            if wait_s is not None and 0.0 < wait_s <= 18.0:
-                sleep_s = max(0.3, wait_s + 0.25)
-                log.info("Khoá %s sắp thoát cooldown sau %.1fs → chờ hồi phục để không rớt đoạn", next_prov or "AI", sleep_s)
+            max_wait = 65.0 if (config._IS_RENDER or not allow_whisper_fallback) else 25.0
+            if wait_s is not None and 0.0 < wait_s <= max_wait:
+                sleep_s = min(max_wait + 0.5, max(0.3, wait_s + 0.25))
+                log.info("Khoá %s sắp thoát cooldown sau %.1fs → chờ hồi phục để không rớt thoại", next_prov or "AI", sleep_s)
                 await asyncio.sleep(sleep_s)
                 res2, last_err2 = await _try_cloud_once()
                 if res2 is not None:
@@ -2574,11 +2681,32 @@ async def transcribe_translate(
                     last_err = last_err2
 
     if allow_whisper_fallback:
-        if last_err is not None:
-            log.warning("Đám mây Gemini/Groq tạm lỗi (%s) → tự động chuyển sang Whisper dự phòng", last_err)
-        return await _whisper_transcribe_translate(
-            audio_mp3, pcm_stereo, duration, target, context, title, trans_style=style
-        )
+        can_run_whisper = True
+        if config._IS_RENDER:
+            trim_fn = getattr(media, "trim_memory", None)
+            if callable(trim_fn):
+                try:
+                    trim_fn(collect_gc=True)
+                except Exception:
+                    pass
+            get_mem = getattr(media, "get_memory_mb", None)
+            if callable(get_mem):
+                try:
+                    rss_mb, _ = get_mem()
+                    if rss_mb >= 325.0:
+                        can_run_whisper = False
+                        log.warning(
+                            "RAM Render hiện %.1f MB (>= 325 MB) → tạm không nạp Whisper cục bộ để tránh OOM",
+                            rss_mb,
+                        )
+                except Exception:
+                    pass
+        if can_run_whisper:
+            if last_err is not None:
+                log.warning("Đám mây Gemini/Groq tạm hết hạn mức (%s) → tự động chuyển sang Whisper dự phòng khẩn cấp", last_err)
+            return await _whisper_transcribe_translate(
+                audio_mp3, pcm_stereo, duration, target, context, title, trans_style=style
+            )
 
     if last_err is not None:
         raise last_err

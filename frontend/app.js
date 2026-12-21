@@ -5309,7 +5309,11 @@
           progress: null,
         });
       } else if (d.status === "paused") {
-        setStatus({ title: "Đã tạm dừng dịch", detail: "Bấm «Tiếp tục dịch» bên dưới video để tiếp tục dịch ngay.", progress: null });
+        setStatus({
+          title: "Đã tạm dừng dịch",
+          detail: d.warning || "Bấm «Tiếp tục dịch» bên dưới video để tiếp tục dịch ngay.",
+          progress: null,
+        });
       } else if (d.status === "processing") {
         const total = d.segments_total ? `/${d.segments_total}` : "";
         const wantPauseMsg = pendingResumePaused && getEffectiveOriginalTime() > 2
@@ -5360,6 +5364,15 @@
     }
     lastStatus = d.status;
     if (d.warning && d.status === "processing" && !started) el.statusDetail.textContent += ` (Cảnh báo: ${d.warning.slice(0, 160)})`;
+    if (cues.length === 0 && el.transcript) {
+      const emptyEl = el.transcript.querySelector("li.empty");
+      if (emptyEl) {
+        const msg = d.warning
+          ? `⚠️ ${d.warning}`
+          : "Lời thoại sẽ xuất hiện ở đây khi các đoạn đầu tiên được dịch xong.";
+        if (emptyEl.textContent !== msg) emptyEl.textContent = msg;
+      }
+    }
   }
 
   function syncStopResumeBtn() {
