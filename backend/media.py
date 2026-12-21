@@ -118,13 +118,47 @@ def _parse_ffprobe_payload(payload: dict) -> dict:
     }
 
 
-def probe_media_sync(target: str | Path, timeout: float = 15.0) -> dict:
+def _sanitize_header_val(val: str | None) -> str:
+    """Loại bỏ ký tự xuống dòng để tránh chèn header giả khi truyền cho ffmpeg/ffprobe/yt-dlp."""
+    return str(val or "").replace("\r", " ").replace("\n", " ").strip()
+
+
+def _ffmpeg_http_header_args(headers: dict | None, *, include_accept: bool = False) -> list[str]:
+    """Tạo danh sách cờ HTTP header sạch cho ffmpeg/ffprobe từ dict headers."""
+    if not headers:
+        return []
+    args: list[str] = []
+    h = dict(headers)
+    ua = _sanitize_header_val(h.pop("User-Agent", None) or h.pop("user-agent", None))
+    ref = _sanitize_header_val(h.pop("Referer", None) or h.pop("referer", None))
+    if ua:
+        args += ["-user_agent", ua]
+    if ref:
+        args += ["-referer", ref]
+    allowed = ("cookie", "origin", "authorization", "accept") if include_accept else ("cookie", "origin", "authorization")
+    keep = {
+        k: _sanitize_header_val(v)
+        for k, v in h.items()
+        if v and k.lower() in allowed and _sanitize_header_val(v)
+    }
+    hdr = "".join(f"{k}: {v}\r\n" for k, v in keep.items())
+    if hdr:
+        args += ["-headers", hdr]
+    return args
+
+
+def probe_media_sync(target: str | Path, timeout: float = 15.0, headers: dict | None = None) -> dict:
     """Đọc thông tin luồng hình/tiếng bằng ffprobe cho tệp cục bộ hoặc URL media trực tiếp."""
-    cmd = [
-        "ffprobe", "-v", "error",
+    target_str = str(target)
+    cmd = ["ffprobe", "-v", "error"]
+    if target_str.startswith(("http://", "https://")):
+        rw_us = str(int(max(4.0, min(timeout, 25.0)) * 1_000_000))
+        cmd += ["-rw_timeout", rw_us]
+        cmd += _ffmpeg_http_header_args(headers, include_accept=True)
+    cmd += [
         "-show_format", "-show_streams",
         "-of", "json",
-        str(target),
+        target_str,
     ]
     try:
         res = subprocess.run(
@@ -148,8 +182,8 @@ def probe_media_sync(target: str | Path, timeout: float = 15.0) -> dict:
     return _parse_ffprobe_payload(payload)
 
 
-async def probe_media(target: str | Path, timeout: float = 15.0) -> dict:
-    return await asyncio.to_thread(probe_media_sync, target, timeout)
+async def probe_media(target: str | Path, timeout: float = 15.0, headers: dict | None = None) -> dict:
+    return await asyncio.to_thread(probe_media_sync, target, timeout, headers)
 
 
 async def run(cmd: list[str], input: bytes | None = None, timeout: float | None = 300) -> bytes:
@@ -250,21 +284,9 @@ def build_segmenter_cmd(
     for i, s in enumerate(streams):
         is_http = s["url"].startswith(("http://", "https://"))
         if is_http:
-            headers = dict(s.get("headers") or {})
-            ua = headers.pop("User-Agent", None) or headers.pop("user-agent", None)
-            ref = headers.pop("Referer", None) or headers.pop("referer", None)
-            if ua:
-                cmd += ["-user_agent", ua]
-            if ref:
-                cmd += ["-referer", ref]
-            # Chỉ giữ các header xác thực media (Cookie, Origin, Authorization), bỏ Sec-Fetch-Mode: navigate gây lỗi 403 trên CDN Bilibili
-            keep = {
-                k: v for k, v in headers.items()
-                if v and k.lower() in ("cookie", "origin", "authorization")
-            }
-            hdr = "".join(f"{k}: {v}\r\n" for k, v in keep.items())
-            if hdr:
-                cmd += ["-headers", hdr]
+            # Chỉ giữ các header xác thực media (User-Agent, Referer, Cookie, Origin, Authorization),
+            # bỏ Sec-Fetch-Mode: navigate gây lỗi 403 trên CDN Bilibili
+            cmd += _ffmpeg_http_header_args(s.get("headers"), include_accept=False)
             if "m3u8" not in (s.get("protocol") or ""):
                 cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
         if seek_sec > 1.0:
@@ -335,8 +357,8 @@ def build_segmenter_cmd(
     return cmd
 
 
-def build_ytdlp_pipe_cmd(url: str) -> list[str]:
-    """Dùng chính yt-dlp đọc luồng có chữ ký/cookie phức tạp (YouTube/FB/TikTok) rồi đẩy ra stdout cho ffmpeg.
+def build_ytdlp_pipe_cmd(url: str, referer: str | None = None, headers: dict | None = None) -> list[str]:
+    """Dùng chính yt-dlp đọc luồng có chữ ký/cookie phức tạp (YouTube/FB/TikTok/web ngoài) rồi đẩy ra stdout cho ffmpeg.
     Ưu tiên cao nhất luồng H.264 (avc/h264) để ffmpeg phía sau dùng -c:v copy (giữ nguyên chất lượng, nhanh gấp 20x).
     """
     h = config.MAX_HEIGHT
@@ -354,6 +376,19 @@ def build_ytdlp_pipe_cmd(url: str) -> list[str]:
         "-f", fmt,
         "-o", "-",
     ]
+    ref_clean = _sanitize_header_val(referer)
+    if ref_clean and ref_clean.startswith(("http://", "https://")):
+        cmd += ["--referer", ref_clean]
+    if headers:
+        for k, v in headers.items():
+            kl = k.lower()
+            vc = _sanitize_header_val(v)
+            if not vc:
+                continue
+            if kl == "user-agent":
+                cmd += ["--user-agent", vc]
+            elif kl in ("origin", "cookie", "authorization"):
+                cmd += ["--add-header", f"{k}: {vc}"]
     cookies_path = config.get_cookies_path()
     if cookies_path:
         cmd += ["--cookies", cookies_path]

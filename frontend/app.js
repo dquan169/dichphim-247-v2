@@ -181,6 +181,7 @@
     funStrip: $("#fun-strip"), funIcon: $("#fun-icon"), funCountdown: $("#fun-countdown"),
     funActionBtn: $("#fun-action-btn"), funActionLabel: $("#fun-action-label"), funToast: $("#fun-toast"),
     pasteUrlBtn: $("#paste-url-btn"), pasteUrlLabel: $("#paste-url-label"),
+    scanWebBtn: $("#scan-web-btn"), scanWebLabel: $("#scan-web-label"), pillAnyWeb: $("#pill-any-web"),
     uploadInput: $("#upload-file-input"), uploadBtn: $("#upload-file-btn"), uploadLabel: $("#upload-file-label"),
     uploadDropbar: $("#upload-dropbar"), uploadMaxMb: $("#upload-max-mb"),
     uploadProgWrap: $("#upload-progress-wrap"), uploadProgBar: $("#upload-progress-bar"), uploadProgText: $("#upload-progress-text"),
@@ -194,7 +195,7 @@
     statusSpinner: $("#status-spinner"), statusProgress: $("#status-progress"), statusBar: $("#status-bar"),
     statusPandaMover: $("#status-panda-mover"),
     playBtn: $("#play-btn"), resumeJobBtn: $("#resume-job-btn"), retryBtn: $("#retry-btn"),
-    errUploadBtn: $("#error-upload-btn"), errCookiesBtn: $("#error-cookies-btn"), statusHomeBtn: $("#status-home-btn"),
+    errScanBtn: $("#error-scan-btn"), errUploadBtn: $("#error-upload-btn"), errCookiesBtn: $("#error-cookies-btn"), statusHomeBtn: $("#status-home-btn"),
     audioUnlockBtn: $("#audio-unlock-btn"),
     bufferWaitPill: $("#buffer-wait-pill"), bufferWaitText: $("#buffer-wait-text"),
     fsRotateBtn: $("#fs-rotate-btn"), fsRotateLabel: $("#fs-rotate-label"),
@@ -268,6 +269,17 @@
     cfgNewAdminPw: $("#cfg-new-admin-pw"), cfgAdminPwBadge: $("#cfg-admin-pw-badge"),
     clearKeyBtn: $("#clear-key-btn"), cfgCookiesText: $("#cfg-cookies-text"),
     cfgCookiesFile: $("#cfg-cookies-file"), cfgCookiesBadge: $("#cfg-cookies-badge"), clearCookiesBtn: $("#clear-cookies-btn"),
+    wgModal: $("#web-grab-modal"), wgCloseBtn: $("#close-web-grab-btn"), wgCloseFootBtn: $("#wg-close-foot-btn"),
+    wgTabScan: $("#wg-tab-scan"), wgTabBm: $("#wg-tab-bm"),
+    wgPanelScan: $("#wg-panel-scan"), wgPanelBm: $("#wg-panel-bm"),
+    wgForm: $("#wg-scan-form"), wgUrlInput: $("#wg-url-input"), wgSubmitBtn: $("#wg-scan-submit"), wgSubmitLabel: $("#wg-scan-submit-label"),
+    wgAdvanced: $("#wg-advanced"), wgRefererInput: $("#wg-referer-input"), wgDirectGoBtn: $("#wg-direct-go-btn"),
+    wgStatus: $("#wg-status"), wgSpinner: $("#wg-spinner"), wgStatusText: $("#wg-status-text"),
+    wgResults: $("#wg-results"), wgPageThumb: $("#wg-page-thumb"), wgPageTitle: $("#wg-page-title"),
+    wgPageSub: $("#wg-page-sub"), wgPageCount: $("#wg-page-count"), wgList: $("#wg-list"),
+    wgWarning: $("#wg-warning"), wgWarningText: $("#wg-warning-text"),
+    wgSwitchBmBtn: $("#wg-switch-bm-btn"), wgUploadFallbackBtn: $("#wg-upload-fallback-btn"),
+    wgBookmarkletLink: $("#wg-bookmarklet-link"), wgCopyBmBtn: $("#wg-copy-bm-btn"),
   };
 
   // ---------------- settings ----------------
@@ -617,13 +629,18 @@
     });
   }
 
-  // Các nút nền tảng tương tác (YouTube, Bilibili, Facebook, TikTok, Douyin...)
+  // Các nút nền tảng tương tác (Web khác, YouTube, Bilibili, Facebook, TikTok, Douyin...)
   let formPulseTimer = null;
   document.querySelectorAll(".platform-pill").forEach((pill) => {
     pill.addEventListener("click", () => {
       document.querySelectorAll(".platform-pill.is-picked").forEach((p) => p.classList.remove("is-picked"));
       pill.classList.add("is-picked");
       if (pill.dataset.hint) el.input.placeholder = pill.dataset.hint;
+      if (pill.dataset.platform === "AnyWeb" && typeof openWebGrabModal === "function") {
+        const cur = (el.input.value || "").trim();
+        openWebGrabModal({ url: /^https?:\/\//i.test(cur) ? cur : "", autoScan: /^https?:\/\//i.test(cur) });
+        return;
+      }
       el.form.classList.add("pulse-focus");
       clearTimeout(formPulseTimer);
       formPulseTimer = setTimeout(() => el.form.classList.remove("pulse-focus"), 900);
@@ -1645,10 +1662,13 @@
       ? origTime
       : (isSameJob && Number(prevSnap.last_time || 0) > 0.5 ? Number(prevSnap.last_time) : 0);
     const wasPaused = Boolean(pendingResumePaused || (started && !isPlayerPlaying() && !waitingForBuffer));
+    const effectiveRef = job.referer || job.options?.referer || (isSameJob ? prevSnap.referer : null) || null;
+    const savedOpts = job.options ? { ...job.options, ...(effectiveRef ? { referer: effectiveRef } : {}) } : (effectiveRef ? { referer: effectiveRef } : null);
     const entry = {
       id: job.id,
       job_id: job.id,
       url: job.url,
+      referer: effectiveRef,
       title: resolvedTitle,
       title_tr: resolvedTitleTr || null,
       thumbnail: info.thumbnail || existing?.thumbnail || null,
@@ -1663,7 +1683,7 @@
       status: job.status || "processing",
       was_paused: wasPaused,
       want_translating: job.status !== "done",
-      options: job.options || null,
+      options: savedOpts,
       updated_at: Date.now() / 1000,
     };
     saveActiveJobEntry(entry);
@@ -4078,6 +4098,295 @@
   bindFileDropZone(el.uploadDropbar);
   bindFileDropZone(el.form);
 
+  // ---------------- Quét lấy video từ trang web khác & Bookmarklet 1 chạm ----------------
+  let wgScanInFlight = false;
+  let wgActiveTab = "scan";
+
+  function buildWebBookmarkletHref() {
+    const appOrigin = (window.location.origin + window.location.pathname).replace(/index\.html$/i, "");
+    const safeApp = JSON.stringify(appOrigin);
+    const code = `(function(){`
+      + `var a=${safeApp},r=location.href,f="",s=0;`
+      + `function c(u,p){if(!u||typeof u!=="string")return;u=u.trim();if(u.indexOf("//")===0)u=location.protocol+u;if(!/^https?:\\/\\//i.test(u))return;if(/doubleclick|googlesyndication|adnxs|vast|vpaid/i.test(u))return;if(p>s){s=p;f=u;}}`
+      + `try{var vs=document.querySelectorAll("video,video source");for(var i=0;i<vs.length;i++){var u=vs[i].currentSrc||vs[i].src||vs[i].getAttribute("data-src");if(u&&/^https?:\\/\\//i.test(u))c(u,/\\.m3u8(\\?|$)/i.test(u)?95:90);}}catch(e){}`
+      + `try{var pf=performance.getEntriesByType?performance.getEntriesByType("resource"):[];for(var j=pf.length-1;j>=0;j--){var n=pf[j].name||"";if(/\\.m3u8(\\?|$)/i.test(n))c(n,/master|index|playlist/i.test(n)?100:94);else if(/\\.mpd(\\?|$)/i.test(n))c(n,88);else if(/\\.(mp4|m4v|webm)(\\?|$)/i.test(n))c(n,85);}}catch(e){}`
+      + `try{var ifs=document.querySelectorAll("iframe[src]");for(var k=0;k<ifs.length;k++){var iu=ifs[k].src||"";if(/youtube|youtu\\.be|vimeo|bilibili|dailymotion|ok\\.ru|vk\\.com|twitch|facebook\\.com\\/plugins\\/video|rumble|streamable/i.test(iu))c(iu,82);}}catch(e){}`
+      + `var t=f||r,q="?url="+encodeURIComponent(t)+"&referer="+encodeURIComponent(r)+(f?"":"&scan=1");`
+      + `window.open(a+q,"_blank");`
+      + `})();`;
+    return `javascript:${code}`;
+  }
+
+  function syncBookmarkletLink() {
+    if (!el.wgBookmarkletLink) return;
+    const href = buildWebBookmarkletHref();
+    el.wgBookmarkletLink.setAttribute("href", href);
+    el.wgBookmarkletLink.dataset.bmCode = href;
+  }
+
+  function setWebGrabTab(tab) {
+    wgActiveTab = tab === "bm" ? "bm" : "scan";
+    const isScan = wgActiveTab === "scan";
+    if (el.wgTabScan) {
+      el.wgTabScan.classList.toggle("is-active", isScan);
+      el.wgTabScan.setAttribute("aria-selected", String(isScan));
+    }
+    if (el.wgTabBm) {
+      el.wgTabBm.classList.toggle("is-active", !isScan);
+      el.wgTabBm.setAttribute("aria-selected", String(!isScan));
+    }
+    if (el.wgPanelScan) el.wgPanelScan.hidden = !isScan;
+    if (el.wgPanelBm) el.wgPanelBm.hidden = isScan;
+    if (!isScan) syncBookmarkletLink();
+  }
+
+  function setWgStatus(text, { loading = false, error = false } = {}) {
+    if (!el.wgStatus) return;
+    if (!text) {
+      el.wgStatus.hidden = true;
+      return;
+    }
+    el.wgStatus.hidden = false;
+    el.wgStatus.classList.toggle("is-error", Boolean(error));
+    if (el.wgSpinner) el.wgSpinner.hidden = !loading;
+    if (el.wgStatusText) el.wgStatusText.textContent = text;
+  }
+
+  function openWebGrabModal({ url = "", referer = "", autoScan = false, tab = "scan" } = {}) {
+    if (!el.wgModal) return;
+    syncBookmarkletLink();
+    setWebGrabTab(tab);
+    const cleanU = String(url || "").trim();
+    const cleanR = String(referer || "").trim();
+    if (el.wgUrlInput) el.wgUrlInput.value = cleanU;
+    if (el.wgRefererInput) el.wgRefererInput.value = cleanR;
+    if (el.wgAdvanced && cleanR) el.wgAdvanced.open = true;
+    if (!autoScan && !cleanU) {
+      setWgStatus("");
+      if (el.wgResults) el.wgResults.hidden = true;
+    }
+    if (!el.wgModal.open) {
+      try { el.wgModal.showModal(); } catch { el.wgModal.setAttribute("open", ""); }
+    }
+    if (autoScan && /^https?:\/\//i.test(cleanU)) {
+      runWebScan(cleanU, cleanR);
+    } else if (tab === "scan") {
+      setTimeout(() => { try { el.wgUrlInput?.focus(); } catch { /* ignore */ } }, 40);
+    }
+  }
+
+  function closeWebGrabModal() {
+    if (!el.wgModal) return;
+    try { el.wgModal.close(); } catch { el.wgModal.removeAttribute("open"); }
+  }
+
+  function kindBadgeLabel(kind) {
+    return ({
+      hls: "HLS .m3u8",
+      mp4: "MP4 / Video",
+      dash: "DASH .mpd",
+      embed: "Trình phát nhúng",
+      audio: "Âm thanh",
+      web: "Web",
+    })[kind] || "Video";
+  }
+
+  function renderWebScanResult(data) {
+    if (!el.wgResults || !el.wgList) return;
+    const cands = Array.isArray(data && data.candidates) ? data.candidates : [];
+    const pageTitle = (data && data.page_title) || "Trang web";
+    const pageUrl = (data && data.page_url) || "";
+    const thumb = (data && data.thumbnail) || "";
+    const ifrCount = Number((data && data.scanned_iframes) || 0);
+
+    if (el.wgPageTitle) el.wgPageTitle.textContent = pageTitle;
+    if (el.wgPageSub) {
+      let hostTxt = pageUrl;
+      try { hostTxt = new URL(pageUrl).hostname + (ifrCount > 0 ? ` · Đã quét ${ifrCount} khung iframe` : ""); } catch { /* ignore */ }
+      el.wgPageSub.textContent = hostTxt;
+    }
+    if (el.wgPageThumb) {
+      if (thumb && /^https?:\/\//i.test(thumb)) {
+        el.wgPageThumb.src = thumb;
+        el.wgPageThumb.hidden = false;
+        el.wgPageThumb.onerror = () => { el.wgPageThumb.hidden = true; };
+      } else {
+        el.wgPageThumb.hidden = true;
+      }
+    }
+    if (el.wgPageCount) {
+      el.wgPageCount.textContent = `${cands.length} video`;
+      el.wgPageCount.classList.toggle("ok", cands.length > 0);
+    }
+
+    el.wgList.innerHTML = "";
+    for (const c of cands) {
+      const kind = String(c.kind || "web");
+      const kindCls = ["hls", "mp4", "dash", "embed", "audio"].includes(kind) ? `wg-badge-${kind}` : "";
+      const row = document.createElement("div");
+      row.className = "wg-item";
+      const refBadge = c.referer ? `<span class="wg-badge wg-badge-ref" title="Tự động đính kèm Referer khi phát">Có Referer</span>` : "";
+      const qualBadge = c.quality ? `<span class="wg-badge">${escapeHtml(c.quality)}</span>` : "";
+      const srcBadge = c.source ? `<span class="wg-badge">${escapeHtml(c.source)}</span>` : "";
+      const durText = Number.isFinite(Number(c.duration)) && Number(c.duration) > 0 ? ` · ${fmt(Number(c.duration))}` : "";
+      row.innerHTML = `
+        <div class="wg-item-main">
+          <div class="wg-badges">
+            <span class="wg-badge ${kindCls}">${escapeHtml(kindBadgeLabel(kind))}</span>
+            ${qualBadge}
+            ${srcBadge}
+            ${refBadge}
+          </div>
+          <div class="wg-item-title">${escapeHtml((c.title || pageTitle) + durText)}</div>
+          <div class="wg-item-url" title="${escapeHtml(c.url || "")}">${escapeHtml(c.url || "")}</div>
+        </div>
+        <div class="wg-item-actions">
+          <button type="button" class="btn btn-ghost wg-copy-btn">Chép link</button>
+          <button type="button" class="btn btn-primary wg-play-btn">Dịch ngay →</button>
+        </div>
+      `;
+      row.querySelector(".wg-copy-btn")?.addEventListener("click", async (ev) => {
+        const btn = ev.currentTarget;
+        try {
+          await navigator.clipboard.writeText(c.url || "");
+          btn.textContent = "Đã chép!";
+          setTimeout(() => { btn.textContent = "Chép link"; }, 1600);
+        } catch {
+          btn.textContent = "Lỗi chép";
+        }
+      });
+      row.querySelector(".wg-play-btn")?.addEventListener("click", () => {
+        ensureAudioContext(true);
+        closeWebGrabModal();
+        el.input.value = c.url || "";
+        createJob(c.url, {
+          referer: c.referer || "",
+          title: c.title || pageTitle,
+          thumbnail: c.thumbnail || thumb || null,
+          extractor: c.platform || "Web",
+        });
+      });
+      el.wgList.appendChild(row);
+    }
+
+    if (el.wgWarning) {
+      const warn = data && data.warning;
+      if (warn || cands.length === 0) {
+        el.wgWarningText.textContent = warn || "Chưa tìm thấy luồng video công khai trên trang này.";
+        el.wgWarning.hidden = false;
+      } else {
+        el.wgWarning.hidden = true;
+      }
+    }
+    el.wgResults.hidden = false;
+  }
+
+  async function runWebScan(rawUrl, rawReferer = "") {
+    const m = String(rawUrl || "").match(/https?:\/\/[^\s<>"'】\]）)]+/i);
+    const url = m ? m[0].replace(/[.,;!?]+$/, "") : String(rawUrl || "").trim();
+    if (!/^https?:\/\//i.test(url)) {
+      setWgStatus("Vui lòng dán đường dẫn trang web hợp lệ (bắt đầu bằng http:// hoặc https://).", { error: true });
+      el.wgUrlInput?.focus();
+      return;
+    }
+    if (wgScanInFlight) return;
+    wgScanInFlight = true;
+    if (el.wgUrlInput) el.wgUrlInput.value = url;
+    if (el.wgSubmitBtn) el.wgSubmitBtn.disabled = true;
+    if (el.wgSubmitLabel) el.wgSubmitLabel.textContent = "Đang quét…";
+    if (el.wgResults) el.wgResults.hidden = true;
+    setWgStatus("Đang quét thẻ <video>, luồng .m3u8/.mp4, trình phát JS và khung nhúng iframe…", { loading: true });
+
+    try {
+      await resolveApiBase();
+      const payload = { url };
+      const cleanRef = String(rawReferer || "").trim();
+      if (/^https?:\/\//i.test(cleanRef)) payload.referer = cleanRef;
+      const r = await fetch(api("/api/web/scan"), {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(payload),
+      });
+      let data = null;
+      try { data = await r.json(); } catch { data = null; }
+      if (!r.ok) {
+        const msg = (data && data.detail) || `Không quét được trang web này (HTTP ${r.status})`;
+        setWgStatus(msg, { error: true });
+        if (el.wgResults && el.wgWarning) {
+          if (el.wgList) el.wgList.innerHTML = "";
+          if (el.wgPageTitle) el.wgPageTitle.textContent = url;
+          if (el.wgPageSub) el.wgPageSub.textContent = data && data.code === "cloudflare_antibot" ? "Bị tường lửa Cloudflare chặn" : "Không thể quét trực tiếp";
+          if (el.wgPageCount) { el.wgPageCount.textContent = "0 video"; el.wgPageCount.classList.remove("ok"); }
+          if (el.wgPageThumb) el.wgPageThumb.hidden = true;
+          el.wgWarningText.textContent = msg;
+          el.wgWarning.hidden = false;
+          el.wgResults.hidden = false;
+        }
+        return;
+      }
+      setWgStatus("");
+      renderWebScanResult(data);
+    } catch (err) {
+      setWgStatus(`Lỗi kết nối máy chủ khi quét trang web: ${(err && err.message) || "Không rõ"}`, { error: true });
+    } finally {
+      wgScanInFlight = false;
+      if (el.wgSubmitBtn) el.wgSubmitBtn.disabled = false;
+      if (el.wgSubmitLabel) el.wgSubmitLabel.textContent = "Quét tìm video";
+    }
+  }
+
+  el.scanWebBtn?.addEventListener("click", () => {
+    const cur = (el.input.value || "").trim();
+    const hasUrl = /^https?:\/\//i.test(cur);
+    openWebGrabModal({ url: hasUrl ? cur : "", autoScan: hasUrl, tab: "scan" });
+  });
+  el.wgCloseBtn?.addEventListener("click", closeWebGrabModal);
+  el.wgCloseFootBtn?.addEventListener("click", closeWebGrabModal);
+  el.wgModal?.addEventListener("click", (e) => { if (e.target === el.wgModal) closeWebGrabModal(); });
+  el.wgTabScan?.addEventListener("click", () => setWebGrabTab("scan"));
+  el.wgTabBm?.addEventListener("click", () => setWebGrabTab("bm"));
+  el.wgSwitchBmBtn?.addEventListener("click", () => setWebGrabTab("bm"));
+  el.wgUploadFallbackBtn?.addEventListener("click", () => {
+    closeWebGrabModal();
+    ensureAudioContext(true);
+    triggerFilePicker();
+  });
+  el.wgForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    runWebScan(el.wgUrlInput?.value || "", el.wgRefererInput?.value || "");
+  });
+  el.wgDirectGoBtn?.addEventListener("click", () => {
+    const rawU = (el.wgUrlInput?.value || "").trim();
+    const rawR = (el.wgRefererInput?.value || "").trim();
+    if (!/^https?:\/\//i.test(rawU)) {
+      setWgStatus("Hãy nhập đường dẫn video/luồng (.m3u8/.mp4) ở ô trên trước.", { error: true });
+      el.wgUrlInput?.focus();
+      return;
+    }
+    ensureAudioContext(true);
+    closeWebGrabModal();
+    el.input.value = rawU;
+    createJob(rawU, { referer: /^https?:\/\//i.test(rawR) ? rawR : "" });
+  });
+  el.wgBookmarkletLink?.addEventListener("click", (e) => {
+    e.preventDefault();
+    syncBookmarkletLink();
+    setWgStatus("");
+    if (el.wgCopyBmBtn) el.wgCopyBmBtn.focus();
+  });
+  el.wgCopyBmBtn?.addEventListener("click", async () => {
+    syncBookmarkletLink();
+    const code = el.wgBookmarkletLink?.dataset.bmCode || buildWebBookmarkletHref();
+    try {
+      await navigator.clipboard.writeText(code);
+      el.wgCopyBmBtn.textContent = "Đã sao chép mã!";
+      setTimeout(() => { el.wgCopyBmBtn.textContent = "Sao chép mã Bookmarklet"; }, 2000);
+    } catch {
+      el.wgCopyBmBtn.textContent = "Không thể tự chép";
+      setTimeout(() => { el.wgCopyBmBtn.textContent = "Sao chép mã Bookmarklet"; }, 2000);
+    }
+  });
+
   el.form.addEventListener("submit", async (e) => {
     e.preventDefault();
     ensureAudioContext(true);
@@ -4129,11 +4438,14 @@
     el.input.value = url;
     el.submit.disabled = true; el.submit.querySelector(".btn-label").textContent = "Đang gửi…";
     const srcOpts = opts.savedOptions || {};
+    const rawRef = String(opts.referer || srcOpts.referer || "").trim();
+    const referer = /^https?:\/\//i.test(rawRef) ? rawRef : "";
     const resumeTime = Math.max(0, Number(opts.resumeTime || 0));
     const startAt = Math.max(0, Number(opts.startAt ?? (resumeTime > 5 ? Math.max(0, resumeTime - 3) : 0)));
     const startPaused = Boolean(opts.startPaused);
     const body = {
       url,
+      ...(referer ? { referer } : {}),
       target_lang: srcOpts.target_lang || settings.target_lang,
       voice: srcOpts.voice || settings.voice,
       female_voice: srcOpts.female_voice || settings.female_voice,
@@ -4151,6 +4463,7 @@
       id: "pending",
       job_id: "pending",
       url,
+      referer: referer || null,
       title: opts.title || url,
       title_tr: opts.title_tr || null,
       thumbnail: opts.thumbnail || null,
@@ -4633,6 +4946,7 @@
         detail: errText,
         error: true,
         retry: !isCloudflare && !isLocalErr,
+        showScan: !isCloudflare && !isLocalErr,
         showUpload: isCloudflare || isBlocked403 || isLocalErr,
         showCfg: false,
         showHome: true,
@@ -5507,12 +5821,19 @@
       el.input.value = src.url;
       const resumeAt = Math.max(0, Number(src.last_time || getEffectiveOriginalTime() || 0));
       createJob(src.url, {
+        referer: src.referer || src.options?.referer || "",
         resumeTime: resumeAt,
         startAt: computeSafeResumeStartAt(resumeAt),
         startPaused: Boolean(src.was_paused || pendingResumePaused),
         savedOptions: src.options,
       });
     }
+  });
+  el.errScanBtn?.addEventListener("click", () => {
+    const src = job || recoveryItem || loadActiveJobSnapshot();
+    const targetUrl = (src && src.url && !isUploadUrl(src.url)) ? src.url : (el.input.value || "").trim();
+    const targetRef = (src && (src.referer || src.options?.referer)) || "";
+    openWebGrabModal({ url: targetUrl, referer: targetRef, autoScan: /^https?:\/\//i.test(targetUrl), tab: "scan" });
   });
   el.statusHomeBtn.addEventListener("click", goHome);
 
@@ -5719,7 +6040,7 @@
     }
   });
 
-  function setStatus({ title, detail = "", progress, error = false, retry = false, play = false, resume = false, showUpload = false, showCfg = false, showHome = false, thumb }) {
+  function setStatus({ title, detail = "", progress, error = false, retry = false, play = false, resume = false, showScan = false, showUpload = false, showCfg = false, showHome = false, thumb }) {
     el.status.classList.remove("gone");
     el.status.classList.toggle("error", error);
     el.statusTitle.textContent = title;
@@ -5739,6 +6060,7 @@
     }
     el.playBtn.hidden = !play;
     el.resumeJobBtn.hidden = !resume;
+    if (el.errScanBtn) el.errScanBtn.hidden = !showScan;
     if (el.errUploadBtn) el.errUploadBtn.hidden = !showUpload;
     el.retryBtn.hidden = !retry;
     el.errCookiesBtn.hidden = true;
@@ -6616,7 +6938,7 @@
       });
     }
 
-    // Link được chia sẻ từ YouTube/TikTok/Facebook… vào App (Android share target)
+    // Link được chia sẻ từ YouTube/TikTok/Facebook… hoặc Bookmarklet 1 chạm (?url=...&referer=...&scan=1)
     function takeSharedUrl() {
       let params;
       try { params = new URLSearchParams(location.search); } catch { return null; }
@@ -6627,10 +6949,14 @@
         const m = String(params.get(k) || "").match(/https?:\/\/[^\s<>"'】\]）)]+/i);
         if (m) { found = m[0].replace(/[.,;!?]+$/, ""); break; }
       }
-      keys.forEach((k) => params.delete(k));
+      const rawRef = String(params.get("referer") || params.get("ref") || "").trim();
+      const refM = rawRef.match(/https?:\/\/[^\s<>"'】\]）)]+/i);
+      const referer = refM ? refM[0].replace(/[.,;!?]+$/, "") : "";
+      const scan = ["1", "true", "yes"].includes(String(params.get("scan") || "").toLowerCase());
+      [...keys, "referer", "ref", "scan"].forEach((k) => params.delete(k));
       const qs = params.toString();
       try { history.replaceState(null, "", location.pathname + (qs ? `?${qs}` : "") + location.hash); } catch { /* ignore */ }
-      return found;
+      return found ? { url: found, referer, scan } : null;
     }
     function takeNewShortcut() {
       if (location.hash !== "#new") return false;
@@ -6965,13 +7291,23 @@
     }
   }
 
+  syncBookmarkletLink();
+
   resolveApiBase().then(async () => {
     await handleOAuthReturn();
     loadHealth();
-    if (pwaSharedUrl) {
-      // Mở App từ nút "Chia sẻ" của YouTube/TikTok… → điền link & bắt đầu dịch ngay.
-      el.input.value = pwaSharedUrl;
-      createJob(pwaSharedUrl);
+    if (pwaSharedUrl && pwaSharedUrl.url) {
+      el.input.value = pwaSharedUrl.url;
+      if (pwaSharedUrl.scan) {
+        openWebGrabModal({
+          url: pwaSharedUrl.url,
+          referer: pwaSharedUrl.referer || "",
+          autoScan: true,
+          tab: "scan",
+        });
+      } else {
+        createJob(pwaSharedUrl.url, { referer: pwaSharedUrl.referer || "" });
+      }
       return;
     }
     if (pwaNewShortcut) {

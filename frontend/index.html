@@ -9,9 +9,9 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;0,800;1,600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <link rel="icon" type="image/png" href="./favicon.png?v=2027ap">
+  <link rel="icon" type="image/png" href="./favicon.png?v=2027ar">
   <!-- PWA: cài web thành App trên iPhone (Safari) & Android (Chrome) -->
-  <link rel="manifest" href="./manifest.webmanifest?v=2027ap">
+  <link rel="manifest" href="./manifest.webmanifest?v=2027ar">
   <meta name="theme-color" content="#070e17">
   <meta name="application-name" content="Dịch Phim">
   <meta name="mobile-web-app-capable" content="yes">
@@ -19,10 +19,10 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="Dịch Phim">
   <meta name="format-detection" content="telephone=no">
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=2027ap">
-  <link rel="stylesheet" href="./styles.css?v=2027ap">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=2027ar">
+  <link rel="stylesheet" href="./styles.css?v=2027ar">
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" defer></script>
-  <script src="./app.js?v=2027ap" defer></script>
+  <script src="./app.js?v=2027ar" defer></script>
 </head>
 <body>
   <!-- Lớp hiệu ứng ánh sáng nền & Canvas hoạt hoạ tương tác theo 3 chủ đề (tắt hoàn toàn khi phát phim / toàn màn hình) -->
@@ -560,7 +560,7 @@
   <header class="topbar">
     <a href="./" class="brand" id="brand-link" aria-label="Quân Học Giỏi – trang chủ">
       <span class="brand-logo-wrap">
-        <img class="brand-mark brand-logo" src="./logo.png?v=2027ap" alt="Logo Đình Quân" width="40" height="40">
+        <img class="brand-mark brand-logo" src="./logo.png?v=2027ar" alt="Logo Đình Quân" width="40" height="40">
         <!-- Mũ Ông Già Noel gắn góc phải logo -->
         <svg class="santa-hat-badge" viewBox="0 0 46 38" aria-hidden="true">
           <defs>
@@ -581,7 +581,7 @@
           <span class="brand-walker-stage" aria-hidden="true">
             <span class="brand-walker-track">
               <span class="brand-walker-mover">
-                <img class="brand-walker-sprite" src="./assets/anxin-walk.webp?v=2027ap" alt="" width="33" height="28" decoding="async">
+                <img class="brand-walker-sprite" src="./assets/anxin-walk.webp?v=2027ar" alt="" width="33" height="28" decoding="async">
               </span>
             </span>
             <span class="brand-walker-bar"></span>
@@ -671,14 +671,18 @@
       <form class="url-bar" id="url-form" autocomplete="off">
         <svg class="url-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3.2-3.2a4.5 4.5 0 0 0-6.4-6.4l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3.2 3.2a4.5 4.5 0 0 0 6.4 6.4l1-1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         <input id="url-input" type="text" required inputmode="url" spellcheck="false"
-               placeholder="Dán link từ YouTube, Bilibili, Facebook, TikTok, Douyin, link .mp4/.m3u8…"
-               aria-label="Link video">
+               placeholder="Dán link bất kỳ trang web phim, YouTube, Bilibili, Facebook, TikTok, .m3u8/.mp4…"
+               aria-label="Link video hoặc trang web chứa video">
         <input id="upload-file-input" type="file"
                accept="video/*,audio/*,.mp4,.mkv,.webm,.mov,.m4v,.avi,.ts,.mp3,.m4a,.wav,.ogg,.flac,.aac,.opus"
                hidden>
         <button class="btn-paste" id="paste-url-btn" type="button" title="Dán nhanh đường dẫn từ bộ nhớ tạm">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1H9V5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span id="paste-url-label">Dán link</span>
+        </button>
+        <button class="btn-paste btn-scan" id="scan-web-btn" type="button" title="Quét lấy danh sách video, luồng .m3u8/.mp4 & trình phát nhúng từ trang web khác">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M11 3.5a11.5 11.5 0 0 1 0 15M11 3.5a11.5 11.5 0 0 0 0 15M4 11h14M16.5 16.5 21 21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <span id="scan-web-label">Quét web</span>
         </button>
         <button class="btn-paste btn-upload" id="upload-file-btn" type="button" title="Tải tệp video hoặc âm thanh từ máy lên để dịch trực tiếp">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 16.5v1.5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -705,7 +709,7 @@
           <div class="upload-progress-stage">
             <div class="progress-runner-layer" aria-hidden="true">
               <div class="progress-panda-mover" id="upload-panda-mover">
-                <img class="progress-panda-sprite" src="./assets/gautruc-run.webp?v=2027ap" alt="" width="38" height="44" decoding="async">
+                <img class="progress-panda-sprite" src="./assets/gautruc-run.webp?v=2027ar" alt="" width="38" height="44" decoding="async">
               </div>
             </div>
             <div class="upload-progress-track"><i id="upload-progress-bar"></i></div>
@@ -716,6 +720,7 @@
 
       <!-- Thanh nền tảng tương tác trẻ trung -->
       <div class="platform-pills" aria-label="Các nền tảng video hỗ trợ">
+        <button type="button" class="platform-pill platform-pill-accent" id="pill-any-web" data-platform="AnyWeb" data-hint="Dán link bất kỳ trang web phim, báo chí, blog hay iframe → tự quét lấy video về dịch!"><i class="pdot pd-web"></i>Lấy từ web khác</button>
         <button type="button" class="platform-pill" data-platform="YouTube" data-hint="Dán link YouTube (youtube.com/watch?v=... hoặc youtu.be/...)"><i class="pdot pd-yt"></i>YouTube</button>
         <button type="button" class="platform-pill" data-platform="Bilibili" data-hint="Dán link Bilibili (bilibili.com/video/BV... hoặc b23.tv/...)"><i class="pdot pd-bili"></i>Bilibili</button>
         <button type="button" class="platform-pill" data-platform="Facebook" data-hint="Dán link video / Reels Facebook (fb.watch/... hoặc facebook.com/reel/...)"><i class="pdot pd-fb"></i>Facebook</button>
@@ -968,7 +973,7 @@
             <div class="progress-stage" id="status-progress">
               <div class="progress-runner-layer" aria-hidden="true">
                 <div class="progress-panda-mover" id="status-panda-mover">
-                  <img class="progress-panda-sprite" src="./assets/gautruc-run.webp?v=2027ap" alt="" width="43" height="50" decoding="async">
+                  <img class="progress-panda-sprite" src="./assets/gautruc-run.webp?v=2027ar" alt="" width="43" height="50" decoding="async">
                 </div>
               </div>
               <div class="progress-track"><i id="status-bar"></i></div>
@@ -976,6 +981,7 @@
             <div class="status-actions">
               <button class="btn btn-primary" id="play-btn" type="button" hidden>Bắt đầu xem</button>
               <button class="btn btn-primary" id="resume-job-btn" type="button" hidden>Dịch tiếp video này</button>
+              <button class="btn btn-primary" id="error-scan-btn" type="button" hidden>Quét tìm video trên trang</button>
               <button class="btn btn-primary" id="error-upload-btn" type="button" hidden>Tải tệp video từ máy</button>
               <button class="btn btn-ghost" id="retry-btn" type="button" hidden>Thử lại</button>
               <button class="btn btn-ghost" id="error-cookies-btn" type="button" hidden>Nhập Cookies / API Key</button>
@@ -1382,7 +1388,7 @@
       <section class="dpanel" id="dpanel-author" role="tabpanel" aria-labelledby="dtab-author" hidden>
         <div class="author-card">
           <div class="author-crest-wrap">
-            <div class="author-crest"><img src="./logo.png?v=2027ap" alt="Logo Nguyễn Đình Quân"></div>
+            <div class="author-crest"><img src="./logo.png?v=2027ar" alt="Logo Nguyễn Đình Quân"></div>
             <svg class="santa-hat-badge hat-lg" viewBox="0 0 46 38" aria-hidden="true">
               <path d="M5,23 C10,5 25,1 35,12 C38,15 40,20 40,24 C34,19 25,18 22,22 Z" fill="url(#santaHatGrad)" stroke="#8c0c1d" stroke-width="0.8"/>
               <path d="M12,17 C16,10 24,8 31,13" fill="none" stroke="rgba(255,255,255,.38)" stroke-width="1.8" stroke-linecap="round"/>
@@ -1647,6 +1653,114 @@
           </div>
         </div>
       </form>
+    </div>
+  </dialog>
+
+  <!-- Hộp thoại Lấy video từ trang web khác & Bookmarklet 1 chạm -->
+  <dialog class="modal modal-wide" id="web-grab-modal" aria-labelledby="wg-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="wg-modal-title">Lấy video từ trang web khác về dịch</h2>
+          <p>Tự động quét thẻ &lt;video&gt;, luồng HLS (.m3u8), MP4/DASH, trình phát JS và khung nhúng iframe từ mọi trang web.</p>
+        </div>
+        <button class="icon-btn" id="close-web-grab-btn" type="button" aria-label="Đóng">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+
+      <div class="modal-body wg-body">
+        <div class="wg-tabs" role="tablist" aria-label="Chế độ lấy video từ web khác">
+          <button type="button" class="wg-tab is-active" id="wg-tab-scan" role="tab" aria-selected="true" aria-controls="wg-panel-scan">
+            Quét link trang web
+          </button>
+          <button type="button" class="wg-tab" id="wg-tab-bm" role="tab" aria-selected="false" aria-controls="wg-panel-bm">
+            Nút lấy nhanh 1 chạm (Mọi trình duyệt)
+          </button>
+        </div>
+
+        <!-- Panel 1: Quét trang web trực tiếp trên máy chủ -->
+        <div class="wg-panel" id="wg-panel-scan" role="tabpanel" aria-labelledby="wg-tab-scan">
+          <form class="wg-form" id="wg-scan-form" autocomplete="off">
+            <input class="text-input" id="wg-url-input" type="url" required spellcheck="false"
+                   placeholder="Dán link bất kỳ trang phim, tin tức, blog, iframe hoặc luồng .m3u8/.mp4…"
+                   aria-label="Đường dẫn trang web cần quét video">
+            <button type="submit" class="btn btn-primary" id="wg-scan-submit">
+              <span id="wg-scan-submit-label">Quét tìm video</span>
+            </button>
+          </form>
+
+          <details class="wg-advanced" id="wg-advanced">
+            <summary>Tuỳ chọn nâng cao: Nguồn Referer (khi dán thẳng link .m3u8 / .mp4 bị chống hotlink)</summary>
+            <div class="wg-advanced-inner">
+              <input class="text-input" id="wg-referer-input" type="url" spellcheck="false"
+                     placeholder="Link trang web gốc chứa video (tuỳ chọn, ví dụ: https://trangphim.com/xem-phim/...)">
+              <div class="wg-advanced-actions">
+                <button type="button" class="btn btn-ghost btn-sm" id="wg-direct-go-btn">Dịch thẳng link trên kèm Referer →</button>
+                <small class="help-text">Hệ thống sẽ tự đính kèm <code>Referer</code> &amp; <code>Origin</code> hợp lệ khi đọc luồng media.</small>
+              </div>
+            </div>
+          </details>
+
+          <div class="wg-status" id="wg-status" hidden aria-live="polite">
+            <span class="mini-spin" id="wg-spinner" aria-hidden="true"></span>
+            <span id="wg-status-text">Đang quét mã nguồn &amp; khung phát trên trang…</span>
+          </div>
+
+          <div class="wg-results" id="wg-results" hidden>
+            <div class="wg-page-card" id="wg-page-card">
+              <img class="wg-page-thumb" id="wg-page-thumb" alt="" hidden>
+              <div class="wg-page-meta">
+                <strong id="wg-page-title">Trang web</strong>
+                <span id="wg-page-sub"></span>
+              </div>
+              <span class="status-tag ok" id="wg-page-count">0 video</span>
+            </div>
+
+            <div class="wg-list" id="wg-list"></div>
+
+            <div class="wg-warning" id="wg-warning" hidden>
+              <p id="wg-warning-text"></p>
+              <div class="wg-warning-actions">
+                <button type="button" class="btn btn-ghost btn-sm" id="wg-switch-bm-btn">Mở hướng dẫn Nút lấy nhanh 1 chạm →</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="wg-upload-fallback-btn">Tải tệp video từ máy</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel 2: Bookmarklet 1 chạm dùng trên mọi trình duyệt -->
+        <div class="wg-panel" id="wg-panel-bm" role="tabpanel" aria-labelledby="wg-tab-bm" hidden>
+          <div class="wg-bm-card">
+            <div class="wg-bm-intro">
+              <strong>Bắt video đang phát trên BẤT KỲ trang web nào chỉ với 1 chạm</strong>
+              <p>Với những trang phim tải luồng video bằng JavaScript sau khi bấm Phát, nút dấu trang (Bookmarklet) chạy trực tiếp ngay trong trình duyệt của bạn sẽ tự tìm luồng <code>.m3u8</code> / <code>.mp4</code> / thẻ <code>&lt;video&gt;</code> hoặc khung phát đang mở và gửi thẳng sang <b>Quân Học Giỏi · Dịch Phim</b> kèm sẵn <code>Referer</code>.</p>
+            </div>
+
+            <div class="wg-bm-drag-row">
+              <a class="btn btn-primary wg-bm-pill" id="wg-bookmarklet-link" href="#bookmarklet" draggable="true"
+                 title="Kéo nút này thả lên thanh Dấu trang (Bookmarks Bar) của trình duyệt">
+                🎬 Dịch Phim Live
+              </a>
+              <button type="button" class="btn btn-ghost" id="wg-copy-bm-btn">Sao chép mã Bookmarklet</button>
+            </div>
+
+            <ol class="wg-bm-steps">
+              <li><b>Trên máy tính (Chrome / Edge / Firefox / Safari):</b> Hiện thanh Dấu trang (<code>Ctrl+Shift+B</code> hoặc <code>⌘+Shift+B</code>), sau đó <b>kéo thả</b> nút <b>🎬 Dịch Phim Live</b> ở trên lên thanh dấu trang.</li>
+              <li><b>Trên điện thoại (iOS Safari / Android Chrome):</b> Bấm <b>Sao chép mã Bookmarklet</b>, tạo 1 dấu trang mới bất kỳ rồi sửa địa chỉ URL của dấu trang đó thành đoạn mã vừa chép.</li>
+              <li><b>Khi đang xem video ở trang web khác:</b> Bấm phát video rồi nhấn dấu trang <b>🎬 Dịch Phim Live</b> — hệ thống sẽ mở ngay tab dịch với luồng video &amp; <code>Referer</code> tương ứng.</li>
+            </ol>
+            <small class="help-text">An toàn &amp; minh bạch: mã chỉ đọc đường dẫn video công khai đang hiển thị trên trang hiện tại và mở sang trang Dịch Phim, không thu thập mật khẩu hay cookie đăng nhập của bạn.</small>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <span class="help-text">Mẹo: Dán thẳng link trang web vào ô chính rồi bấm <b>Dịch ngay</b> cũng tự quét video đầu tiên!</span>
+        <div class="modal-foot-right">
+          <button type="button" class="btn btn-ghost" id="wg-close-foot-btn">Đóng</button>
+        </div>
+      </div>
     </div>
   </dialog>
 

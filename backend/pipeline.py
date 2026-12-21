@@ -81,9 +81,11 @@ class Job:
         local_probe: dict | None = None,
         source_type: str = "url",
         start_at: float = 0.0,
+        referer: str | None = None,
     ):
         self.id = job_id or uuid.uuid4().hex[:10]
         self.url = url
+        self.referer: str | None = (referer or "").strip() or None
         self.opts = opts.normalize()
         self.time_offset: float = max(0.0, float(start_at or 0.0))
         self.local_file: Path | None = local_file
@@ -102,7 +104,7 @@ class Job:
         self.message = (
             "Đã lưu"
             if restored
-            else ("Đang đọc tệp video tải lên…" if local_file is not None else "Đang lấy link video từ nền tảng…")
+            else ("Đang đọc tệp video tải lên…" if local_file is not None else "Đang lấy link video từ trang nguồn…")
         )
         self.info: dict = {}
         self.error = self.warning = None
@@ -160,6 +162,7 @@ class Job:
             snap = {
                 "id": self.id,
                 "url": self.url,
+                "referer": self.referer,
                 "source_type": self.source_type,
                 "time_offset": self.time_offset,
                 "opts": asdict(self.opts),
@@ -222,6 +225,7 @@ class Job:
                 restored=True,
                 source_type=d.get("source_type") or "url",
                 start_at=float(d.get("time_offset") or 0.0),
+                referer=d.get("referer"),
             )
             job.info = d.get("info") or {}
             job.language = d.get("language")
@@ -369,7 +373,8 @@ class Job:
         if csv_path.exists():
             csv_path.unlink(missing_ok=True)
         r_fd, w_fd = os.pipe()
-        yt_cmd = media.build_ytdlp_pipe_cmd(source_url)
+        pipe_ref = self.referer or (self.info or {}).get("webpage_url")
+        yt_cmd = media.build_ytdlp_pipe_cmd(source_url, referer=pipe_ref)
         ff_cmd = media.build_pipe_segmenter_cmd(
             self.raw_dir,
             self.opts.chunk_seconds,
@@ -643,7 +648,11 @@ class Job:
     async def run(self) -> None:
         try:
             is_local = self.local_file is not None
-            info = await self._build_local_info() if is_local else await asyncio.to_thread(resolve, self.url)
+            info = (
+                await self._build_local_info()
+                if is_local
+                else await asyncio.to_thread(resolve, self.url, 0, False, self.referer)
+            )
             self.info = {k: v for k, v in info.items() if k != "streams"}
             self.status = "processing"
             self.message = "Đang tách đoạn tệp tải lên…" if is_local else "Đang nhận luồng video…"
@@ -720,7 +729,7 @@ class Job:
                             ext = info.get("extractor") or "Nền tảng"
                             raise ResolveError(
                                 f"{ext} từ chối tải luồng từ IP máy chủ đám mây (HTTP 403 / yêu cầu xác thực). "
-                                "Bạn có thể dùng nút «Tải tệp video từ máy» để dịch tệp có sẵn, hoặc cấu hình cookies.txt cho các nền tảng hỗ trợ.",
+                                "Bạn có thể thử bấm «Quét web» / dùng Bookmarklet 1 chạm để gửi kèm Referer trang nguồn, hoặc chọn «Tải tệp video từ máy».",
                                 code="auth_required",
                             )
                         detail = (yt_err or direct_err or self.ffmpeg_err).strip()[-280:]
@@ -775,7 +784,7 @@ class Job:
             if self.player_mode == "hls":
                 self.write_playlist(final=False)
             self.log(f"Đang nối tiếp dịch từ mốc {int(next_start // 60):02d}:{int(next_start % 60):02d} (giữ nguyên {self.published} đoạn đã dịch)…")
-            info = await asyncio.to_thread(resolve, self.url)
+            info = await asyncio.to_thread(resolve, self.url, 0, False, self.referer)
             self.info = {**self.info, **{k: v for k, v in info.items() if k != "streams"}}
             self.save_snapshot()
 
@@ -1547,7 +1556,7 @@ class Job:
             and all(bool(self.segments[idx].get("has_bg")) for idx in range(self.published))
         )
         return {
-            "id": self.id, "url": self.url, "source_type": self.source_type,
+            "id": self.id, "url": self.url, "referer": self.referer, "source_type": self.source_type,
             "time_offset": round(self.time_offset, 2),
             "status": self.status, "message": self.message,
             "error": self.error, "error_code": self.error_code, "warning": self.warning,

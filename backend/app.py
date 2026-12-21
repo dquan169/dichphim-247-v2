@@ -17,7 +17,7 @@ import uuid
 import httpx
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -30,6 +30,7 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("dichphim.app")
 JOBS: dict[str, Job] = {}
 _ADMIN_FAILS: dict[str, list[float]] = defaultdict(list)
+_SCAN_HITS: dict[str, list[float]] = defaultdict(list)
 
 
 def _prune_jobs_and_memory(trim_heap: bool = True) -> None:
@@ -166,6 +167,7 @@ async def _security_headers(request: Request, call_next):
 
 class CreateJob(BaseModel):
     url: str = Field(min_length=4, max_length=2000)
+    referer: str | None = Field(default=None, max_length=2000)
     target_lang: str = "vi"
     voice: str = "auto"
     female_voice: str = "hoaimy"
@@ -179,6 +181,11 @@ class CreateJob(BaseModel):
     start_at: float = 0.0
     start_time: float | None = None
     force_new: bool = False
+
+
+class ScanWebRequest(BaseModel):
+    url: str = Field(min_length=4, max_length=2000)
+    referer: str | None = Field(default=None, max_length=2000)
 
 
 class UpdateJobVoice(BaseModel):
@@ -893,6 +900,39 @@ async def match_existing_job(url: str, target_lang: str = "vi", start_at: float 
     return {"found": True, "job": job.to_dict()}
 
 
+@app.post("/api/web/scan")
+async def scan_web_videos(body: ScanWebRequest, request: Request):
+    """Quét bất kỳ đường dẫn trang web nào để tìm danh sách video, luồng .m3u8/.mp4 và trình phát nhúng có thể dịch."""
+    ip = _client_ip(request)
+    now = time.time()
+    recent = [t for t in _SCAN_HITS.get(ip, []) if now - t < 60.0]
+    if len(recent) >= 20:
+        raise HTTPException(429, "Bạn đang quét trang web quá nhanh. Vui lòng đợi khoảng 1 phút rồi thử lại.")
+    recent.append(now)
+    _SCAN_HITS[ip] = recent
+    if len(_SCAN_HITS) > 256:
+        for k in list(_SCAN_HITS.keys()):
+            if not any(now - t < 60.0 for t in _SCAN_HITS[k]):
+                _SCAN_HITS.pop(k, None)
+
+    from . import resolver
+    url = resolver.extract_first_url(body.url)
+    if not re.match(r"^https?://", url, re.IGNORECASE):
+        raise HTTPException(400, "Không tìm thấy đường dẫn hợp lệ (bắt đầu bằng http:// hoặc https://)")
+    ref = resolver.extract_first_url(body.referer or "") if body.referer else None
+    if ref and not re.match(r"^https?://", ref, re.IGNORECASE):
+        ref = None
+    try:
+        data = await asyncio.to_thread(resolver.scan_webpage_videos, url, referer=ref)
+    except resolver.ResolveError as e:
+        status = 400 if e.code == "invalid_url" else (403 if e.code == "cloudflare_antibot" else 422)
+        return JSONResponse(status_code=status, content={"detail": str(e), "code": e.code})
+    except Exception as e:
+        log.warning("scan_web_videos failed for %s: %s", url[:120], e)
+        raise HTTPException(502, f"Không thể quét trang web nguồn lúc này: {str(e)[:200]}") from e
+    return data
+
+
 @app.post("/api/jobs")
 async def create_job(
     body: CreateJob,
@@ -903,6 +943,9 @@ async def create_job(
     url = extract_first_url(body.url)
     if not re.match(r"^https?://", url, re.IGNORECASE):
         raise HTTPException(400, "Không tìm thấy đường dẫn hợp lệ (bắt đầu bằng http:// hoặc https://)")
+    referer = extract_first_url(body.referer or "") if body.referer else None
+    if referer and not re.match(r"^https?://", referer, re.IGNORECASE):
+        referer = None
 
     has_gemini = bool(config.get_gemini_keys())
     has_groq = config.has_groq_key()
@@ -942,7 +985,7 @@ async def create_job(
         dub_style=body.dub_style,
         dub_speed=body.dub_speed,
     )
-    job = Job(url, opts, start_at=start_at)
+    job = Job(url, opts, start_at=start_at, referer=referer)
     JOBS[job.id] = job
     asyncio.create_task(job.run())
 
