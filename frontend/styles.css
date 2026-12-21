@@ -597,7 +597,8 @@ main { position: relative; z-index: 5; flex: 1; width: 100%; max-width: 1440px; 
 }
 
 .url-bar {
-  position: relative; display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 50px;
+  position: relative; display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 42px;
+  max-width: 860px; margin: 0 auto;
   border-radius: 999px; background: var(--card-sheen), linear-gradient(180deg, var(--surface-2), var(--surface));
   box-shadow: var(--shadow), 0 0 0 1px var(--line-2) inset;
   transition: box-shadow .25s ease, transform .25s ease;
@@ -606,17 +607,17 @@ main { position: relative; z-index: 5; flex: 1; width: 100%; max-width: 1440px; 
   transform: translateY(-1px);
   box-shadow: var(--shadow), 0 0 0 1.5px var(--pill-border) inset, 0 0 0 6px var(--glow-a);
 }
-.url-icon { position: absolute; left: 20px; width: 20px; height: 20px; color: var(--accent); opacity: .88; }
-.url-bar input { flex: 1; min-width: 0; height: 48px; border: 0; background: none; outline: none; font-size: 15.5px; }
+.url-icon { position: absolute; left: 16px; width: 17px; height: 17px; color: var(--accent); opacity: .88; }
+.url-bar input { flex: 1; min-width: 0; height: 40px; border: 0; background: none; outline: none; font-size: 14.5px; }
 .url-bar input::placeholder { color: var(--text-3); }
 .btn-paste {
-  height: 38px; padding: 0 13px; border: 0; border-radius: 999px; cursor: pointer; flex: 0 0 auto;
-  display: inline-flex; align-items: center; gap: 6px;
-  font-size: 12.5px; font-weight: 600; color: var(--text-2);
+  height: 32px; padding: 0 10px; border: 0; border-radius: 999px; cursor: pointer; flex: 0 0 auto;
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; font-weight: 600; color: var(--text-2);
   background: hsl(0 0% 100% / .07); box-shadow: 0 0 0 1px var(--line) inset;
   transition: background .2s, color .2s, transform .15s;
 }
-.btn-paste svg { width: 15px; height: 15px; }
+.btn-paste svg { width: 13.5px; height: 13.5px; }
 .btn-paste:hover { color: var(--text); background: hsl(0 0% 100% / .13); }
 .btn-paste:active { transform: scale(.96); }
 .btn-paste.ok { color: var(--accent-ink); background: var(--ok); box-shadow: none; }
@@ -626,7 +627,8 @@ main { position: relative; z-index: 5; flex: 1; width: 100%; max-width: 1440px; 
   box-shadow: 0 0 0 1px var(--pill-border) inset;
 }
 .btn-upload:hover { background: color-mix(in srgb, var(--accent) 24%, transparent); color: var(--text); }
-.url-bar .btn { height: 48px; padding: 0 22px; font-size: 15px; }
+.url-bar .btn { height: 40px; padding: 0 18px; font-size: 14px; }
+.url-bar .btn svg { width: 17px; height: 17px; }
 .url-bar.shake { animation: shake .4s; }
 .url-bar.pulse-focus { box-shadow: var(--shadow), 0 0 0 2px var(--accent) inset, 0 0 0 7px var(--glow-a); transform: translateY(-2px); }
 .url-bar.is-dragover {
@@ -1860,7 +1862,8 @@ html[data-theme="noel2027"] .drawer-theme-row .theme-chip[data-theme-val="noel20
   /* Chống iOS Safari tự phóng to trang khi chạm vào ô nhập hoặc chọn dropdown */
   .url-bar input, .text-input, .text-area, .select select { font-size: 16px; }
   .btn-paste span { display: none; }
-  .btn-paste { padding: 0 10px; height: 36px; }
+  .btn-paste { width: 28px; height: 28px; padding: 0; justify-content: center; gap: 0; }
+  .btn-paste svg { width: 13px; height: 13px; }
   .upload-dropbar { padding: 10px 12px; gap: 8px; }
   .upload-drop-cta { width: 100%; }
   .fun-strip { padding: 10px 12px; }
@@ -1869,9 +1872,11 @@ html[data-theme="noel2027"] .drawer-theme-row .theme-chip[data-theme-val="noel20
   .field-split { grid-template-columns: 1fr; }
   .recent-cards { grid-template-columns: 1fr; }
   .steps { grid-template-columns: 1fr 1fr; }
-  .url-bar { padding-left: 42px; }
-  .url-icon { left: 16px; }
-  .url-bar .btn { padding: 0 16px; }
+  .url-bar { padding: 5px 5px 5px 34px; gap: 4px; }
+  .url-bar input { height: 36px; }
+  .url-icon { left: 12px; width: 15px; height: 15px; }
+  .url-bar .btn { width: 36px; height: 36px; padding: 0; justify-content: center; }
+  .url-bar .btn svg { width: 16px; height: 16px; }
   .url-bar .btn-label { display: none; }
   .player { margin: 0 calc(-1 * clamp(16px, 4vw, 40px)); border-radius: 0; }
   .overlay-btn { height: 32px; padding: 0 9px; font-size: 11.5px; gap: 4px; }
