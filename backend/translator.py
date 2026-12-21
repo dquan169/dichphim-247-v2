@@ -118,11 +118,22 @@ GEMINI_MODEL_CHAIN = [
     "gemini-3.1-flash-lite",
     "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
+    "gemini-3-flash-preview",
     "gemini-2.0-flash",
     "gemini-2.0-flash-lite",
     "gemini-3.6-flash",
     "gemini-3.8-flash",
     "gemini-4-hydrogen",
+]
+
+# Danh sách mô hình được hỗ trợ chính thức trên Vertex AI Express Mode (khoá đầu AQ.)
+VERTEX_EXPRESS_MODEL_CHAIN = [
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.8-flash",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
 ]
 
 GROQ_WHISPER_MODEL_CHAIN = [
@@ -349,7 +360,13 @@ def _gemini_backend_for_key(key: str) -> str:
 def _ordered_gemini_models(now: float | None = None, *, backend: str = "aistudio") -> list[str]:
     t = time.time() if now is None else now
     preferred = config.get_gemini_model()
-    ordered = [preferred] + [m for m in GEMINI_MODEL_CHAIN if m != preferred]
+    if backend == "vertex":
+        if preferred in VERTEX_EXPRESS_MODEL_CHAIN:
+            ordered = [preferred] + [m for m in VERTEX_EXPRESS_MODEL_CHAIN if m != preferred]
+        else:
+            ordered = list(VERTEX_EXPRESS_MODEL_CHAIN)
+    else:
+        ordered = [preferred] + [m for m in GEMINI_MODEL_CHAIN if m != preferred]
     return [m for m in ordered if t >= _gemini_model_dead.get((backend, m), 0.0)]
 
 
@@ -358,27 +375,37 @@ def _candidate_gemini_models() -> list[str]:
 
 
 def _iter_gemini_candidates(*, advance_rr: bool = True) -> list[tuple[int, str, str, str]]:
-    """Sinh danh sách xoay vòng (key_idx, key, key_fp, model) theo kiểu:
-    ưu tiên rải đều qua TẤT CẢ các key khoẻ (hỗ trợ trộn cả AI Studio AIza… lẫn Vertex AI Express AQ.…) ở model nhanh nhất trước,
-    rồi mới hạ sang model dự phòng kế tiếp.
+    """Sinh danh sách xoay vòng (key_idx, key, key_fp, model) theo tầng (tier):
+    - Tầng 0: rải đều qua TẤT CẢ các key khoẻ bằng model nhanh nhất của riêng từng backend
+      (khoá AIza… giữ nguyên chuỗi AI Studio; khoá AQ.… chạy thẳng chuẩn Vertex AI Express Mode).
+    - Tầng tiếp theo: hạ sang model dự phòng kế tiếp nếu tầng trước chạm 429.
     """
     global _gemini_rr_cursor
     keys = config.get_gemini_keys()
     if not keys:
         return []
     now = time.time()
-    preferred = config.get_gemini_model()
-    all_models = [preferred] + [m for m in GEMINI_MODEL_CHAIN if m != preferred]
+    models_by_backend = {
+        "aistudio": _ordered_gemini_models(now, backend="aistudio"),
+        "vertex": _ordered_gemini_models(now, backend="vertex"),
+    }
+    max_tiers = max((len(v) for v in models_by_backend.values()), default=0)
+    if max_tiers == 0:
+        return []
     with _pool_lock:
         start = _gemini_rr_cursor % len(keys)
         if advance_rr:
             _gemini_rr_cursor = (start + 1) % len(keys)
         key_order = [(start + offset) % len(keys) for offset in range(len(keys))]
         candidates: list[tuple[int, str, str, str]] = []
-        for m in all_models:
+        for tier in range(max_tiers):
             for idx in key_order:
                 k = keys[idx]
                 backend = _gemini_backend_for_key(k)
+                mlist = models_by_backend[backend]
+                if tier >= len(mlist):
+                    continue
+                m = mlist[tier]
                 if now < _gemini_model_dead.get((backend, m), 0.0):
                     continue
                 fp = _key_fp(k)
@@ -636,7 +663,7 @@ async def verify_ai_keys() -> dict:
             if is_vertex:
                 # Vertex AI Express Mode (AQ.…): kiểm tra miễn phí qua countTokens trên endpoint toàn cầu aiplatform.googleapis.com
                 r = None
-                for probe_model in ("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"):
+                for probe_model in ("gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-3-flash-preview", "gemini-2.0-flash"):
                     r = await hc.post(
                         f"https://aiplatform.googleapis.com/v1/publishers/google/models/{probe_model}:countTokens",
                         headers={"x-goog-api-key": entry["key"], "Content-Type": "application/json"},
@@ -869,6 +896,18 @@ def _handle_gemini_client_error(e: errors.ClientError, key_idx: int, key: str, f
     backend = _gemini_backend_for_key(key)
     low = err_txt.lower()
 
+    is_model_access_403 = (
+        e.code == 403
+        and any(h in low for h in ("publisher model", "not enabled for express", "not supported in express", "does not have access to"))
+        and not any(h in low for h in ("api key", "api_key", "leaked", "suspended", "billing", "location"))
+    )
+    if is_model_access_403 or e.code == 404 or (e.code == 400 and any(h in low for h in _GEMINI_MODEL_ERR_HINTS)):
+        with _pool_lock:
+            _gemini_model_dead[(backend, model_name)] = now + 86400.0
+            _ai_stats["gemini_rotations"] += 1
+        log.warning("Mô hình %s không khả dụng trên %s (%s) → chuyển mô hình kế tiếp", model_name, backend, e.code)
+        return
+
     if e.code in (401, 403) or (e.code == 400 and any(h in low for h in _GEMINI_KEY_ERR_HINTS)):
         is_perm = e.code in (401, 403) or any(h in low for h in ("invalid", "expired", "leaked", "suspended", "permission", "billing", "location", "disabled", "blocked"))
         cool = 86400.0 if is_perm else 600.0
@@ -877,13 +916,6 @@ def _handle_gemini_client_error(e: errors.ClientError, key_idx: int, key: str, f
             _ai_stats["gemini_rotations"] += 1
         _record_key_err(_gemini_key_health, fp, e.code, f"HTTP {e.code}: khoá bị từ chối/không hợp lệ", invalid=is_perm)
         log.warning("Khoá Gemini %s [%s] không hợp lệ / bị từ chối (%s) → cô lập khoá này & xoay sang khoá kế tiếp", tag, backend, e.code)
-        return
-
-    if e.code == 404 or (e.code == 400 and any(h in low for h in _GEMINI_MODEL_ERR_HINTS)):
-        with _pool_lock:
-            _gemini_model_dead[(backend, model_name)] = now + 86400.0
-            _ai_stats["gemini_rotations"] += 1
-        log.warning("Mô hình %s không khả dụng trên %s (%s) → chuyển mô hình kế tiếp", model_name, backend, e.code)
         return
 
     if e.code == 429:
