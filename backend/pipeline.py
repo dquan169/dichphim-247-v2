@@ -108,12 +108,15 @@ class Job:
         self.error = self.warning = None
         self.error_code: str | None = None
         self.language = None
-        if self.opts.engine == "gemini" or (self.opts.engine == "auto" and config.get_gemini_keys()):
+        if self.opts.engine == "gemini" or (
+            self.opts.engine == "auto" and config.get_gemini_keys() and (not config.has_groq_key() or not translator.gemini_in_cooldown())
+        ):
             self.active_engine = "gemini"
         elif self.opts.engine == "groq" or (self.opts.engine == "auto" and config.has_groq_key()):
             self.active_engine = "groq"
         else:
             self.active_engine = "whisper"
+        self.active_engine_detail: str | None = None
         self.player_mode = "hls"  # "hls" | "youtube" (Gemini Native YouTube + trình phát YouTube HD chính thức)
         self.youtube_id: str | None = None
         self.cues: list[dict] = []
@@ -1288,7 +1291,8 @@ class Job:
         use_groq = (opts_snap.engine == "groq") or (
             opts_snap.engine == "auto" and has_groq and not translator.groq_in_cooldown()
         )
-        need_ai_mp3 = use_gemini or use_groq
+        # Luôn nén sẵn MP3 16k (~40KB, <20ms) khi có khoá Gemini/Groq để kể cả lúc vừa thoát cooldown ngắn vẫn gọi đám mây tức thì!
+        need_ai_mp3 = (opts_snap.engine != "free") and (has_gemini or has_groq)
 
         # Đọc 1 lượt duy nhất bằng PyAV: lấy v_start/a_start + giải mã PCM 44.1k & MP3 16k đã căn khớp sample-exact theo v_start
         audio, mp3, v_start, a_start = await media.extract_segment_audio(raw, need_ai_mp3=need_ai_mp3)
@@ -1316,29 +1320,24 @@ class Job:
             # Đoạn hoàn toàn im lặng (intro đen / chuyển cảnh / cuối phim): bỏ qua gọi AI tiết kiệm 2–4s!
             idle_eng = "gemini" if use_gemini else ("groq" if use_groq else "whisper")
             res = {"language": None, "segments": [], "engine": idle_eng}
-        elif need_ai_mp3:
-            if mp3:
-                res = await translator.transcribe_translate(
-                    mp3, dur, opts_snap.target_lang, list(self.context),
-                    self.info.get("title"), engine=opts_snap.engine, pcm_stereo=audio,
-                )
-            else:
-                res = {"language": None, "segments": [], "engine": "gemini" if use_gemini else "groq"}
         else:
             res = await translator.transcribe_translate(
-                b"", dur, opts_snap.target_lang, list(self.context),
+                mp3 if need_ai_mp3 else b"", dur, opts_snap.target_lang, list(self.context),
                 self.info.get("title"), engine=opts_snap.engine, pcm_stereo=audio,
             )
         mp3 = b""
 
+        if res.get("engine_detail"):
+            self.active_engine_detail = str(res["engine_detail"])
         if res.get("engine"):
             prev_eng = self.active_engine
             self.active_engine = res["engine"]
             if prev_eng != self.active_engine:
+                detail_tag = f" ({self.active_engine_detail})" if self.active_engine_detail else ""
                 if self.active_engine == "groq":
-                    self.log("Gemini chạm hạn mức → đã tự động dự phòng sang Groq AI (Whisper + LLM)")
+                    self.log(f"Gemini chạm hạn mức → đã tự động dự phòng sang Groq AI{detail_tag}")
                 elif self.active_engine == "gemini" and prev_eng == "groq":
-                    self.log("Khoá Gemini đã sẵn sàng trở lại → tự động quay về Gemini AI")
+                    self.log(f"Khoá Gemini đã sẵn sàng trở lại → tự động quay về Gemini AI{detail_tag}")
         if res.get("language"):
             self.language = res["language"]
 
@@ -1554,6 +1553,7 @@ class Job:
             "error": self.error, "error_code": self.error_code, "warning": self.warning,
             "info": self.info, "options": asdict(self.opts),
             "language": self.language, "engine": self.active_engine,
+            "engine_detail": self.active_engine_detail,
             "demucs": self.use_demucs,
             "vocal_separation": True,
             "separation_engine": self.separation_engine,

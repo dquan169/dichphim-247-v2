@@ -198,9 +198,13 @@ class AdminLogin(BaseModel):
 class UpdateSettings(BaseModel):
     gemini_api_key: str | None = None
     gemini_api_keys: str | None = None
+    gemini_keys_mode: str | None = None
+    remove_gemini_key_fp: str | None = None
     gemini_model: str | None = None
     groq_api_key: str | None = None
     groq_api_keys: str | None = None
+    groq_keys_mode: str | None = None
+    remove_groq_key_fp: str | None = None
     groq_whisper_model: str | None = None
     groq_llm_model: str | None = None
     cookies_text: str | None = None
@@ -310,11 +314,17 @@ async def ping():
 @app.get("/api/health")
 async def health():
     pub = config.public_settings()
+    pool = translator.get_ai_pool_status()
     return {
         "gemini": pub["has_gemini_key"],
         "gemini_key_count": pub["gemini_key_count"],
+        "gemini_ready_keys": pool["gemini_ready_keys"],
+        "gemini_in_cooldown": pool["gemini_in_cooldown"],
         "groq": pub["has_groq_key"],
         "groq_key_count": pub["groq_key_count"],
+        "groq_ready_keys": pool["groq_ready_keys"],
+        "groq_in_cooldown": pool["groq_in_cooldown"],
+        "active_ai_engine": pool["active_engine_hint"],
         "byteplus_tts": pub["has_byteplus_tts"],
         "whisper": translator.whisper_available(),
         "demucs": separation.available(),
@@ -417,9 +427,13 @@ async def update_admin_settings(
         config.save_runtime(
             gemini_api_key=body.gemini_api_key,
             gemini_api_keys=body.gemini_api_keys,
+            gemini_keys_mode=body.gemini_keys_mode,
+            remove_gemini_key_fp=body.remove_gemini_key_fp,
             gemini_model=body.gemini_model,
             groq_api_key=body.groq_api_key,
             groq_api_keys=body.groq_api_keys,
+            groq_keys_mode=body.groq_keys_mode,
+            remove_groq_key_fp=body.remove_groq_key_fp,
             groq_whisper_model=body.groq_whisper_model,
             groq_llm_model=body.groq_llm_model,
             cookies_text=body.cookies_text,
@@ -438,6 +452,29 @@ async def update_admin_settings(
         raise HTTPException(400, str(e)) from e
     translator.reset_cooldown()
     tts.reset_byteplus_state()
+    return _admin_settings_payload(request)
+
+
+@app.post("/api/admin/ai/test")
+async def admin_test_ai_keys(
+    request: Request,
+    x_admin_token: str | None = Header(default=None),
+):
+    _require_admin(x_admin_token)
+    report = await translator.verify_ai_keys()
+    return {
+        **report,
+        "settings": _admin_settings_payload(request),
+    }
+
+
+@app.post("/api/admin/ai/reset-cooldown")
+async def admin_reset_ai_cooldown(
+    request: Request,
+    x_admin_token: str | None = Header(default=None),
+):
+    _require_admin(x_admin_token)
+    translator.reset_cooldown()
     return _admin_settings_payload(request)
 
 

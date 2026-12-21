@@ -155,19 +155,70 @@ def has_custom_admin_password() -> bool:
     return bool(rt.get("admin_pw_hash") or (os.getenv("ADMIN_PASSWORD") or "").strip())
 
 
-def _parse_api_keys(raw) -> list[str]:
-    """Tách danh sách nhiều API key từ chuỗi (xuống dòng, dấu phẩy, chấm phẩy, khoảng trắng) hoặc list và khử trùng lặp."""
+def _key_fingerprint(key: str) -> str:
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
+
+
+_GEMINI_KEY_RE = re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")
+_GROQ_KEY_RE = re.compile(r"\bgsk_[0-9A-Za-z_-]{20,}\b")
+
+
+def _extract_provider_tokens(text: str, provider: str | None) -> list[str]:
+    """Trích xuất API key sạch từ văn bản người dùng dán (hỗ trợ KEY=VALUE, đánh số, dấu gạch đầu dòng, ghi chú #)."""
+    s = str(text or "")
+    if not s.strip():
+        return []
+
+    # Nếu dán kèm nhãn như "GEMINI_API_KEY_1=AIza..." hoặc "1. gsk_..." thì lọc đúng định dạng key chuẩn trước
+    if provider == "gemini":
+        matched = _GEMINI_KEY_RE.findall(s)
+        if matched:
+            return matched
+    elif provider == "groq":
+        matched = _GROQ_KEY_RE.findall(s)
+        if matched:
+            return matched
+
+    items: list[str] = []
+    for raw_line in s.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        # Bỏ ghi chú cuối dòng dạng "AIza... # key phụ"
+        line = re.sub(r"\s+#.*$", "", line).strip()
+        if not line:
+            continue
+        # Bỏ tiền tố đánh số / gạch đầu dòng dạng "1. ", "- ", "* "
+        line = re.sub(r"^(?:[-*•]+|\d+[.)])\s*", "", line).strip()
+        # Hỗ trợ dán thẳng định dạng .env: "GEMINI_API_KEY_1=AIza..." hoặc "key1: gsk_..."
+        if "=" in line and not line.startswith(("AIza", "gsk_")):
+            left, right = line.split("=", 1)
+            if re.fullmatch(r"[A-Za-z0-9_.-]+", left.strip()) and right.strip():
+                line = right.strip()
+        elif ":" in line and not line.startswith(("AIza", "gsk_", "http://", "https://")):
+            left, right = line.split(":", 1)
+            if len(left.strip()) <= 24 and right.strip():
+                line = right.strip()
+        for part in re.split(r"[,;\s]+", line):
+            k = part.strip().strip('"').strip("'").strip("`")
+            if not k or k.startswith("#"):
+                continue
+            if provider in ("gemini", "groq") and len(k) < 12:
+                continue
+            items.append(k)
+    return items
+
+
+def _parse_api_keys(raw, *, provider: str | None = None) -> list[str]:
+    """Tách danh sách nhiều API key từ chuỗi (xuống dòng, dấu phẩy, .env, đánh số) hoặc list và khử trùng lặp."""
     if not raw:
         return []
     items: list[str] = []
     if isinstance(raw, (list, tuple)):
         for entry in raw:
-            items.extend(_parse_api_keys(entry))
+            items.extend(_parse_api_keys(entry, provider=provider))
     else:
-        for part in re.split(r"[\r\n,;\s]+", str(raw)):
-            k = part.strip().strip('"').strip("'")
-            if k and not k.startswith("#"):
-                items.append(k)
+        items.extend(_extract_provider_tokens(str(raw), provider))
     seen: set[str] = set()
     out: list[str] = []
     for k in items:
@@ -180,15 +231,21 @@ def _parse_api_keys(raw) -> list[str]:
 def _mask_key(key: str | None) -> str | None:
     if not key:
         return None
+    if len(key) >= 10:
+        return f"{key[:4]}…{key[-4:]}"
     return f"••••{key[-4:]}" if len(key) >= 6 else "••••"
 
 
 def save_runtime(
     gemini_api_key: str | None = None,
     gemini_api_keys: str | list[str] | None = None,
+    gemini_keys_mode: str | None = None,
+    remove_gemini_key_fp: str | None = None,
     gemini_model: str | None = None,
     groq_api_key: str | None = None,
     groq_api_keys: str | list[str] | None = None,
+    groq_keys_mode: str | None = None,
+    remove_groq_key_fp: str | None = None,
     groq_whisper_model: str | None = None,
     groq_llm_model: str | None = None,
     cookies_text: str | None = None,
@@ -206,10 +263,25 @@ def save_runtime(
     data = _load_runtime()
     raw_gemini = gemini_api_keys if gemini_api_keys is not None else gemini_api_key
     if raw_gemini is not None:
-        parsed_g = _parse_api_keys(raw_gemini)
+        parsed_g = _parse_api_keys(raw_gemini, provider="gemini")
+        mode_g = (gemini_keys_mode or "replace").strip().lower()
         if parsed_g:
-            data["gemini_api_keys"] = parsed_g
-            data["gemini_api_key"] = parsed_g[0]
+            if mode_g == "append":
+                existing_g = _ui_gemini_keys(data)
+                merged_g = _parse_api_keys([existing_g, parsed_g], provider="gemini")
+            else:
+                merged_g = parsed_g
+            data["gemini_api_keys"] = merged_g
+            data["gemini_api_key"] = merged_g[0]
+        elif mode_g != "append":
+            data.pop("gemini_api_keys", None)
+            data.pop("gemini_api_key", None)
+    if remove_gemini_key_fp:
+        fp_rm = remove_gemini_key_fp.strip().lower()
+        kept_g = [k for k in _ui_gemini_keys(data) if _key_fingerprint(k) != fp_rm]
+        if kept_g:
+            data["gemini_api_keys"] = kept_g
+            data["gemini_api_key"] = kept_g[0]
         else:
             data.pop("gemini_api_keys", None)
             data.pop("gemini_api_key", None)
@@ -218,10 +290,25 @@ def save_runtime(
 
     raw_groq = groq_api_keys if groq_api_keys is not None else groq_api_key
     if raw_groq is not None:
-        parsed_q = _parse_api_keys(raw_groq)
+        parsed_q = _parse_api_keys(raw_groq, provider="groq")
+        mode_q = (groq_keys_mode or "replace").strip().lower()
         if parsed_q:
-            data["groq_api_keys"] = parsed_q
-            data["groq_api_key"] = parsed_q[0]
+            if mode_q == "append":
+                existing_q = _ui_groq_keys(data)
+                merged_q = _parse_api_keys([existing_q, parsed_q], provider="groq")
+            else:
+                merged_q = parsed_q
+            data["groq_api_keys"] = merged_q
+            data["groq_api_key"] = merged_q[0]
+        elif mode_q != "append":
+            data.pop("groq_api_keys", None)
+            data.pop("groq_api_key", None)
+    if remove_groq_key_fp:
+        fp_rm = remove_groq_key_fp.strip().lower()
+        kept_q = [k for k in _ui_groq_keys(data) if _key_fingerprint(k) != fp_rm]
+        if kept_q:
+            data["groq_api_keys"] = kept_q
+            data["groq_api_key"] = kept_q[0]
         else:
             data.pop("groq_api_keys", None)
             data.pop("groq_api_key", None)
@@ -280,7 +367,7 @@ def save_runtime(
 
 def _ui_gemini_keys(rt: dict | None = None) -> list[str]:
     data = _load_runtime() if rt is None else rt
-    return _parse_api_keys([data.get("gemini_api_keys"), data.get("gemini_api_key")])
+    return _parse_api_keys([data.get("gemini_api_keys"), data.get("gemini_api_key")], provider="gemini")
 
 
 def _env_gemini_keys() -> list[str]:
@@ -289,17 +376,38 @@ def _env_gemini_keys() -> list[str]:
         val = os.getenv(var)
         if val:
             sources.append(val)
-    for idx in range(1, 21):
+    for idx in range(1, 51):
         val = os.getenv(f"GEMINI_API_KEY_{idx}")
         if val:
             sources.append(val)
-    return _parse_api_keys(sources)
+    return _parse_api_keys(sources, provider="gemini")
+
+
+def get_gemini_key_entries() -> list[dict]:
+    """Trả về danh sách khoá Gemini kèm nguồn gốc (ui/env) và fingerprint (chỉ dùng nội bộ máy chủ)."""
+    rt = _load_runtime()
+    ui_keys = _ui_gemini_keys(rt)
+    env_keys = _env_gemini_keys()
+    ui_set = set(ui_keys)
+    env_set = set(env_keys)
+    entries: list[dict] = []
+    for idx, k in enumerate(_parse_api_keys([ui_keys, env_keys], provider="gemini")):
+        src = "ui+env" if (k in ui_set and k in env_set) else ("ui" if k in ui_set else "env")
+        entries.append({
+            "index": idx,
+            "key": k,
+            "fp": _key_fingerprint(k),
+            "masked": _mask_key(k) or "••••",
+            "source": src,
+            "removable": k in ui_set,
+        })
+    return entries
 
 
 def get_gemini_keys() -> list[str]:
     """Trả về toàn bộ danh sách Gemini API key đang xoay vòng (ưu tiên khoá UI trước, nối thêm khoá môi trường dự phòng)."""
     rt = _load_runtime()
-    return _parse_api_keys([_ui_gemini_keys(rt), _env_gemini_keys()])
+    return _parse_api_keys([_ui_gemini_keys(rt), _env_gemini_keys()], provider="gemini")
 
 
 def get_gemini_key() -> str | None:
@@ -313,7 +421,7 @@ def get_gemini_model() -> str:
 
 def _ui_groq_keys(rt: dict | None = None) -> list[str]:
     data = _load_runtime() if rt is None else rt
-    return _parse_api_keys([data.get("groq_api_keys"), data.get("groq_api_key")])
+    return _parse_api_keys([data.get("groq_api_keys"), data.get("groq_api_key")], provider="groq")
 
 
 def _env_groq_keys() -> list[str]:
@@ -322,17 +430,38 @@ def _env_groq_keys() -> list[str]:
         val = os.getenv(var)
         if val:
             sources.append(val)
-    for idx in range(1, 21):
+    for idx in range(1, 51):
         val = os.getenv(f"GROQ_API_KEY_{idx}")
         if val:
             sources.append(val)
-    return _parse_api_keys(sources)
+    return _parse_api_keys(sources, provider="groq")
+
+
+def get_groq_key_entries() -> list[dict]:
+    """Trả về danh sách khoá Groq kèm nguồn gốc (ui/env) và fingerprint (chỉ dùng nội bộ máy chủ)."""
+    rt = _load_runtime()
+    ui_keys = _ui_groq_keys(rt)
+    env_keys = _env_groq_keys()
+    ui_set = set(ui_keys)
+    env_set = set(env_keys)
+    entries: list[dict] = []
+    for idx, k in enumerate(_parse_api_keys([ui_keys, env_keys], provider="groq")):
+        src = "ui+env" if (k in ui_set and k in env_set) else ("ui" if k in ui_set else "env")
+        entries.append({
+            "index": idx,
+            "key": k,
+            "fp": _key_fingerprint(k),
+            "masked": _mask_key(k) or "••••",
+            "source": src,
+            "removable": k in ui_set,
+        })
+    return entries
 
 
 def get_groq_keys() -> list[str]:
     """Trả về toàn bộ danh sách Groq API key dự phòng (hỗ trợ xoay vòng nhiều key Groq)."""
     rt = _load_runtime()
-    return _parse_api_keys([_ui_groq_keys(rt), _env_groq_keys()])
+    return _parse_api_keys([_ui_groq_keys(rt), _env_groq_keys()], provider="groq")
 
 
 def get_groq_key() -> str | None:
@@ -447,14 +576,14 @@ def admin_settings(backend_base: str = "") -> dict:
     rt = _load_runtime()
     ui_g = _ui_gemini_keys(rt)
     env_g = _env_gemini_keys()
-    all_g = _parse_api_keys([ui_g, env_g])
+    all_g = _parse_api_keys([ui_g, env_g], provider="gemini")
     source = "ui+env" if (ui_g and env_g) else ("ui" if ui_g else ("env" if env_g else None))
     masked = _mask_key(all_g[0]) if all_g else None
     masked_list = [m for m in (_mask_key(k) for k in all_g) if m]
 
     ui_q = _ui_groq_keys(rt)
     env_q = _env_groq_keys()
-    all_q = _parse_api_keys([ui_q, env_q])
+    all_q = _parse_api_keys([ui_q, env_q], provider="groq")
     q_masked = _mask_key(all_q[0]) if all_q else None
     q_masked_list = [m for m in (_mask_key(k) for k in all_q) if m]
 

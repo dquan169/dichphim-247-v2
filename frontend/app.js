@@ -250,10 +250,14 @@
     adminSaveMsg: $("#admin-save-msg"),
     cfgForm: $("#config-form"), cancelCfg: $("#cancel-config-btn"), saveCfg: $("#save-config-btn"),
     cfgKey: $("#cfg-gemini-key"), cfgModel: $("#cfg-gemini-model"), cfgKeyBadge: $("#cfg-key-badge"),
-    cfgGeminiPoolNote: $("#cfg-gemini-pool-note"),
+    cfgGeminiPoolNote: $("#cfg-gemini-pool-note"), cfgGeminiKeyList: $("#cfg-gemini-key-list"),
+    cfgGeminiAppend: $("#cfg-gemini-append"),
     cfgGroqKey: $("#cfg-groq-key"), cfgGroqBadge: $("#cfg-groq-badge"),
     cfgGroqWhisper: $("#cfg-groq-whisper-model"), cfgGroqLlm: $("#cfg-groq-llm-model"),
-    cfgGroqPoolNote: $("#cfg-groq-pool-note"), clearGroqBtn: $("#clear-groq-btn"),
+    cfgGroqPoolNote: $("#cfg-groq-pool-note"), cfgGroqKeyList: $("#cfg-groq-key-list"),
+    cfgGroqAppend: $("#cfg-groq-append"), clearGroqBtn: $("#clear-groq-btn"),
+    aiPoolSummary: $("#ai-pool-summary"), testAiKeysBtn: $("#test-ai-keys-btn"),
+    resetAiCdBtn: $("#reset-ai-cd-btn"), refreshAiPoolBtn: $("#refresh-ai-pool-btn"),
     cfgBpBadge: $("#cfg-bp-badge"), cfgBpKey: $("#cfg-bp-key"), cfgBpAppId: $("#cfg-bp-appid"),
     cfgBpAccess: $("#cfg-bp-access"), cfgBpEndpoint: $("#cfg-bp-endpoint"), cfgBpResource: $("#cfg-bp-resource"),
     clearBpBtn: $("#clear-bp-btn"),
@@ -3325,27 +3329,40 @@
       }
       const hasGemini = Boolean(h.gemini || (h.settings && h.settings.has_gemini_key));
       const geminiCount = Number(h.gemini_key_count || h.settings?.gemini_key_count || (hasGemini ? 1 : 0));
+      const geminiReady = typeof h.gemini_ready_keys === "number" ? h.gemini_ready_keys : geminiCount;
+      const geminiCooling = Boolean(h.gemini_in_cooldown);
       const hasGroq = Boolean(h.groq || (h.settings && h.settings.has_groq_key));
       const groqCount = Number(h.groq_key_count || h.settings?.groq_key_count || (hasGroq ? 1 : 0));
+      const groqReady = typeof h.groq_ready_keys === "number" ? h.groq_ready_keys : groqCount;
+      const groqCooling = Boolean(h.groq_in_cooldown);
       byteplusTtsReady = Boolean(h.byteplus_tts || h.settings?.has_byteplus_tts || h.voices?.byteplus_tts);
 
       el.sys.innerHTML = "";
       if (hasGemini) {
-        const gLabel = geminiCount > 1 ? `Gemini AI · ${geminiCount} key` : "Gemini AI";
+        const gLabel = geminiCount > 1
+          ? `Gemini AI · ${geminiReady}/${geminiCount} key`
+          : (geminiCooling ? "Gemini AI (nghỉ 429)" : "Gemini AI");
         const gTip = geminiCount > 1
-          ? `Hệ thống AI xoay vòng ${geminiCount} khoá Gemini tự động${hasGroq ? ` + dự phòng Groq (${groqCount} key)` : ""}`
-          : `Hệ thống AI trực tuyến · Đã bảo mật trên máy chủ${hasGroq ? ` · Dự phòng Groq (${groqCount} key)` : ""}`;
-        el.sys.append(chipEl("on", gLabel, gTip));
+          ? `Xoay vòng ${geminiCount} khoá Gemini (sẵn sàng ${geminiReady}/${geminiCount})${hasGroq ? ` + dự phòng Groq (${groqReady}/${groqCount} key)` : ""}`
+          : `Hệ thống AI trực tuyến · Đã bảo mật trên máy chủ${hasGroq ? ` · Dự phòng Groq (${groqReady}/${groqCount} key)` : ""}`;
+        el.sys.append(chipEl(geminiCooling ? "standby" : "on", gLabel, gTip));
       } else if (hasGroq) {
-        const qLabel = groqCount > 1 ? `Groq AI · ${groqCount} key` : "Groq AI";
-        el.sys.append(chipEl("on", qLabel, `Groq Cloud Whisper + LLM trực tuyến (${groqCount} khoá)`));
+        const qLabel = groqCount > 1 ? `Groq AI · ${groqReady}/${groqCount} key` : "Groq AI";
+        el.sys.append(chipEl(groqCooling ? "standby" : "on", qLabel, `Groq Cloud Whisper + LLM trực tuyến (${groqReady}/${groqCount} khoá sẵn sàng)`));
       } else if (h.whisper) {
         el.sys.append(chipEl("standby", "Whisper AI", "Chế độ nhận dạng giọng nói tự động"));
       } else {
         el.sys.append(chipEl("off", "Đang bảo trì", "Hệ thống AI tạm thời bảo trì"));
       }
       if (hasGemini && hasGroq) {
-        el.sys.append(chipEl("on", "Groq Dự phòng", `Tự động chuyển sang Groq Cloud (${groqCount} key) khi Gemini chạm giới hạn 429`));
+        const groqTakingOver = geminiCooling && groqReady > 0;
+        const fbLabel = groqTakingOver
+          ? `Groq Dự phòng · Đang chạy`
+          : (groqCount > 1 ? `Groq Dự phòng · ${groqReady}/${groqCount}` : "Groq Dự phòng");
+        const fbTip = groqTakingOver
+          ? `Toàn bộ khoá Gemini đang nghỉ hạn mức → Groq Cloud (${groqReady}/${groqCount} key) đang tự động gánh tải`
+          : `Tự động chuyển sang Groq Cloud (${groqReady}/${groqCount} key) khi Gemini chạm giới hạn 429`;
+        el.sys.append(chipEl(groqCooling ? "standby" : "on", fbLabel, fbTip));
       }
       const hasSep = Boolean(h.vocal_separation || h.demucs);
       const sepLabel = h.demucs
@@ -3414,61 +3431,151 @@
     showAdminMsg(el.adminSaveMsg, "");
   }
 
+  function renderAiKeyList(container, rows, provider) {
+    if (!container) return;
+    const list = Array.isArray(rows) ? rows : [];
+    container.innerHTML = "";
+    if (!list.length) {
+      container.hidden = true;
+      return;
+    }
+    container.hidden = false;
+    for (const row of list) {
+      const pill = document.createElement("span");
+      const st = row.status || "ready";
+      pill.className = `ai-key-pill is-${st}`;
+      const dot = document.createElement("span");
+      dot.className = "ai-dot";
+      const lbl = document.createElement("span");
+      let stTxt = "OK";
+      if (st === "cooldown") stTxt = `nghỉ ${row.cooldown_left_s || 0}s`;
+      else if (st === "invalid") stTxt = "lỗi key";
+      else if (row.ok > 0) stTxt = `${row.ok} OK`;
+      lbl.textContent = `#${row.index} ${row.masked} · ${stTxt}`;
+      const src = document.createElement("span");
+      src.className = "ai-key-src";
+      src.textContent = row.source || "ui";
+      pill.title = [
+        `Khoá ${provider === "groq" ? "Groq" : "Gemini"} #${row.index} (${row.masked}) · Nguồn: ${row.source || "ui"}`,
+        `Trạng thái: ${st === "ready" ? "Sẵn sàng" : (st === "invalid" ? "Khoá lỗi / bị từ chối" : `Đang nghỉ ${row.cooldown_left_s || 0}s`)}`,
+        `Thành công: ${row.ok || 0} · Lỗi: ${row.errors || 0}`,
+        row.last_model ? `Model gần nhất: ${row.last_model}` : "",
+        row.last_error ? `Ghi chú lỗi: ${row.last_error}` : "",
+      ].filter(Boolean).join("\n");
+      pill.append(dot, lbl, src);
+      if (row.removable && row.fp) {
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "ai-key-rm";
+        rm.title = `Xoá riêng khoá #${row.index} (${row.masked}) khỏi danh sách tuỳ chỉnh`;
+        rm.textContent = "×";
+        rm.addEventListener("click", async () => {
+          rm.disabled = true;
+          try {
+            const payload = provider === "groq"
+              ? { remove_groq_key_fp: row.fp }
+              : { remove_gemini_key_fp: row.fp };
+            await postAdminSettings(payload);
+            showAdminMsg(el.adminSaveMsg, `Đã xoá khoá ${provider === "groq" ? "Groq" : "Gemini"} #${row.index} (${row.masked}).`, true);
+          } catch (err) {
+            showAdminMsg(el.adminSaveMsg, err.message, false);
+          }
+        });
+        pill.append(rm);
+      }
+      container.append(pill);
+    }
+  }
+
   function populateAdminSettings(pub) {
     if (!pub) return;
     el.cfgModel.value = pub.model || "gemini-3.5-flash-lite";
     const pool = pub.ai_pool || {};
     const gKeys = Array.isArray(pub.masked_keys) ? pub.masked_keys : (pub.masked_key ? [pub.masked_key] : []);
     const gCount = Number(pub.gemini_key_count || gKeys.length || 0);
+    const gReady = typeof pool.gemini_ready_keys === "number" ? pool.gemini_ready_keys : gCount;
     if (pub.has_gemini_key) {
-      const preview = gKeys.slice(0, 3).join(", ") + (gKeys.length > 3 ? ` +${gKeys.length - 3}` : "");
+      const preview = gKeys.slice(0, 2).join(", ") + (gKeys.length > 2 ? ` +${gKeys.length - 2}` : "");
       el.cfgKeyBadge.textContent = gCount > 1
-        ? `Xoay vòng ${gCount} key (${preview})`
-        : `Đã bảo mật (${pub.masked_key || "••••"})`;
-      el.cfgKeyBadge.classList.add("active");
+        ? `Xoay vòng ${gReady}/${gCount} key (${preview})`
+        : (gReady > 0 ? `Sẵn sàng (${pub.masked_key || "••••"})` : `Đang nghỉ (${pub.masked_key || "••••"})`);
+      el.cfgKeyBadge.classList.toggle("active", gReady > 0);
+      el.cfgKeyBadge.classList.toggle("warn", gCount > 0 && gReady === 0);
     } else {
       el.cfgKeyBadge.textContent = "Chưa gắn key";
-      el.cfgKeyBadge.classList.remove("active");
+      el.cfgKeyBadge.classList.remove("active", "warn");
     }
+    renderAiKeyList(el.cfgGeminiKeyList, pool.gemini_keys, "gemini");
     if (el.cfgGeminiPoolNote) {
       if (gCount > 0) {
-        const ready = typeof pool.gemini_ready_keys === "number" ? pool.gemini_ready_keys : gCount;
         const rot = Number(pool.gemini_rotations || 0);
         const ok = Number(pool.gemini_ok || 0);
+        const eta = pool.gemini_in_cooldown && pool.gemini_next_ready_in > 0
+          ? ` · Hồi phục sau ~${Math.ceil(pool.gemini_next_ready_in)}s`
+          : "";
         el.cfgGeminiPoolNote.textContent =
-          `Đang nạp ${gCount} khoá Gemini (UI: ${pub.ui_gemini_key_count || 0} · Env: ${pub.env_gemini_key_count || 0}) · Sẵn sàng: ${ready}/${gCount} · Thành công: ${ok} · Tự xoay vòng: ${rot} lần.`;
+          `Đang nạp ${gCount} khoá Gemini (UI: ${pub.ui_gemini_key_count || 0} · Env: ${pub.env_gemini_key_count || 0}) · Sẵn sàng: ${gReady}/${gCount}${eta} · Thành công: ${ok} · Xoay vòng: ${rot} lần.`;
       } else {
         el.cfgGeminiPoolNote.textContent =
-          "Hỗ trợ nhiều key cùng lúc (mỗi dòng 1 key hoặc biến GEMINI_API_KEYS / GEMINI_API_KEY_1..20 trên Render). Khi 1 key chạm 429, hệ thống tự xoay sang key kế tiếp trong 0ms.";
+          "Hỗ trợ nhiều key cùng lúc (mỗi dòng 1 key hoặc biến GEMINI_API_KEYS / GEMINI_API_KEY_1..50 trên Render). Khi 1 key chạm 429 hoặc lỗi, hệ thống cô lập riêng key đó và tự xoay sang key kế tiếp trong 0ms.";
       }
     }
 
     const gq = pub.groq || {};
     const qKeys = Array.isArray(gq.masked_keys) ? gq.masked_keys : (gq.masked_key ? [gq.masked_key] : []);
     const qCount = Number(gq.key_count || qKeys.length || 0);
+    const qReady = typeof pool.groq_ready_keys === "number" ? pool.groq_ready_keys : qCount;
     if (el.cfgGroqBadge) {
       if (gq.enabled) {
         const qPrev = qKeys.slice(0, 2).join(", ") + (qKeys.length > 2 ? ` +${qKeys.length - 2}` : "");
-        el.cfgGroqBadge.textContent = qCount > 1 ? `Dự phòng ${qCount} key (${qPrev})` : `Đã bật Groq (${gq.masked_key || "••••"})`;
+        el.cfgGroqBadge.textContent = qCount > 1
+          ? `Dự phòng ${qReady}/${qCount} key (${qPrev})`
+          : (qReady > 0 ? `Sẵn sàng (${gq.masked_key || "••••"})` : `Đang nghỉ (${gq.masked_key || "••••"})`);
       } else {
         el.cfgGroqBadge.textContent = "Chưa gắn key dự phòng";
       }
-      el.cfgGroqBadge.classList.toggle("active", Boolean(gq.enabled));
+      el.cfgGroqBadge.classList.toggle("active", Boolean(gq.enabled) && qReady > 0);
+      el.cfgGroqBadge.classList.toggle("warn", Boolean(gq.enabled) && qReady === 0);
     }
+    renderAiKeyList(el.cfgGroqKeyList, pool.groq_keys, "groq");
     if (el.cfgGroqKey) el.cfgGroqKey.value = "";
     if (el.cfgGroqWhisper && gq.whisper_model) el.cfgGroqWhisper.value = gq.whisper_model;
     if (el.cfgGroqLlm && gq.llm_model) el.cfgGroqLlm.value = gq.llm_model;
     if (el.cfgGroqPoolNote) {
       if (gq.enabled) {
-        const qReady = typeof pool.groq_ready_keys === "number" ? pool.groq_ready_keys : qCount;
         const fbCnt = Number(pool.groq_fallbacks || 0);
+        const qRot = Number(pool.groq_rotations || 0);
         const qOk = Number(pool.groq_ok || 0);
+        const qEta = pool.groq_in_cooldown && pool.groq_next_ready_in > 0
+          ? ` · Hồi phục sau ~${Math.ceil(pool.groq_next_ready_in)}s`
+          : "";
         el.cfgGroqPoolNote.textContent =
-          `Đang bật ${qCount} khoá Groq dự phòng (UI: ${gq.ui_key_count || 0} · Env: ${gq.env_key_count || 0}) · Sẵn sàng: ${qReady}/${qCount} · Đã dự phòng: ${fbCnt} lần (thành công ${qOk}).`;
+          `Đang bật ${qCount} khoá Groq dự phòng (UI: ${gq.ui_key_count || 0} · Env: ${gq.env_key_count || 0}) · Sẵn sàng: ${qReady}/${qCount}${qEta} · Dự phòng: ${fbCnt} lần (thành công ${qOk}, xoay ${qRot} lần).`;
       } else {
         el.cfgGroqPoolNote.textContent =
           "Khi tất cả khoá Gemini chạm giới hạn 429 hoặc lỗi, máy chủ tự động chuyển sang Groq Cloud (Whisper + LLM) không tốn RAM Render, rồi tự quay lại Gemini ngay khi hết cooldown.";
       }
+    }
+
+    if (el.aiPoolSummary) {
+      const hint = pool.active_engine_hint || "none";
+      const hintLabel = hint === "gemini"
+        ? `Gemini AI (${gReady}/${gCount} key sẵn sàng)`
+        : hint === "groq"
+          ? `Groq Cloud Dự phòng (${qReady}/${qCount} key sẵn sàng)`
+          : hint === "cooldown"
+            ? "Toàn bộ khoá đám mây đang nghỉ cooldown"
+            : hint === "whisper"
+              ? "Whisper ngoại tuyến"
+              : "Chưa gắn khoá AI";
+      const lastUsed = pool.last_engine
+        ? ` · Gần nhất: ${pool.last_engine.toUpperCase()} ${pool.last_key_tag || ""} (${pool.last_model || ""})`
+        : "";
+      const rec = Number(pool.gemini_recoveries || 0);
+      const recTxt = rec > 0 ? ` · Tự quay về Gemini: ${rec} lần` : "";
+      el.aiPoolSummary.innerHTML = `<b>Động cơ hiện tại:</b> ${escapeHtml(hintLabel)}${escapeHtml(lastUsed)}<br>` +
+        `Gemini OK: <b>${Number(pool.gemini_ok || 0)}</b> · Xoay vòng: <b>${Number(pool.gemini_rotations || 0)}</b> · ` +
+        `Dự phòng Groq: <b>${Number(pool.groq_fallbacks || 0)}</b> (OK: <b>${Number(pool.groq_ok || 0)}</b>)${escapeHtml(recTxt)}`;
     }
 
     const bp = pub.byteplus_tts || {};
@@ -3570,7 +3677,7 @@
       populateAdminSettings(d.settings);
       setAdminModalUnlocked(true);
     } catch (err) {
-      showAdminMsg(err.message || "Không mở khoá được quyền Quản trị.", false);
+      showAdminMsg(el.adminLoginMsg, err.message || "Không mở khoá được quyền Quản trị.", false);
     } finally {
       el.adminUnlockBtn.disabled = false;
     }
@@ -3606,10 +3713,88 @@
     return d;
   }
 
+  el.testAiKeysBtn?.addEventListener("click", async () => {
+    el.testAiKeysBtn.disabled = true;
+    showAdminMsg(el.adminSaveMsg, "Đang kiểm tra trực tiếp toàn bộ khoá Gemini & Groq (0 token)…", true);
+    try {
+      await resolveApiBase();
+      const res = await fetch(api("/api/admin/ai/test"), {
+        method: "POST",
+        headers: adminHeaders(),
+      });
+      if (res.status === 403) {
+        saveAdminToken("");
+        setAdminModalUnlocked(false);
+        throw new Error("Phiên quản trị đã hết hạn. Vui lòng mở khoá lại.");
+      }
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.detail || "Không kiểm tra được khoá AI.");
+      if (d.settings) populateAdminSettings(d.settings);
+      await loadHealth();
+      const summary = `Kiểm tra xong: Gemini ${d.gemini_ok || 0}/${d.gemini_total || 0} hợp lệ · Groq ${d.groq_ok || 0}/${d.groq_total || 0} hợp lệ.`;
+      const allOk = (d.gemini_ok === d.gemini_total) && (d.groq_ok === d.groq_total) && ((d.gemini_total || 0) + (d.groq_total || 0) > 0);
+      showAdminMsg(el.adminSaveMsg, summary, allOk || (d.gemini_ok || 0) + (d.groq_ok || 0) > 0);
+    } catch (err) {
+      showAdminMsg(el.adminSaveMsg, err.message || "Lỗi kiểm tra khoá AI.", false);
+    } finally {
+      el.testAiKeysBtn.disabled = false;
+    }
+  });
+
+  el.resetAiCdBtn?.addEventListener("click", async () => {
+    el.resetAiCdBtn.disabled = true;
+    try {
+      await resolveApiBase();
+      const res = await fetch(api("/api/admin/ai/reset-cooldown"), {
+        method: "POST",
+        headers: adminHeaders(),
+      });
+      if (res.status === 403) {
+        saveAdminToken("");
+        setAdminModalUnlocked(false);
+        throw new Error("Phiên quản trị đã hết hạn. Vui lòng mở khoá lại.");
+      }
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.detail || "Không làm mới được cooldown.");
+      populateAdminSettings(d);
+      await loadHealth();
+      showAdminMsg(el.adminSaveMsg, "Đã xoá toàn bộ cooldown của Gemini & Groq — tất cả khoá đã sẵn sàng xoay vòng!", true);
+    } catch (err) {
+      showAdminMsg(el.adminSaveMsg, err.message || "Lỗi làm mới cooldown.", false);
+    } finally {
+      el.resetAiCdBtn.disabled = false;
+    }
+  });
+
+  el.refreshAiPoolBtn?.addEventListener("click", async () => {
+    el.refreshAiPoolBtn.disabled = true;
+    try {
+      await resolveApiBase();
+      const res = await fetch(api("/api/admin/settings"), {
+        headers: adminHeaders(),
+        cache: "no-store",
+      });
+      if (res.status === 403) {
+        saveAdminToken("");
+        setAdminModalUnlocked(false);
+        throw new Error("Phiên quản trị đã hết hạn. Vui lòng mở khoá lại.");
+      }
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.detail || "Không cập nhật được trạng thái.");
+      populateAdminSettings(d);
+      await loadHealth();
+      showAdminMsg(el.adminSaveMsg, "Đã cập nhật trạng thái cụm khoá AI mới nhất.", true);
+    } catch (err) {
+      showAdminMsg(el.adminSaveMsg, err.message || "Lỗi cập nhật trạng thái.", false);
+    } finally {
+      el.refreshAiPoolBtn.disabled = false;
+    }
+  });
+
   el.clearKeyBtn.addEventListener("click", async () => {
     try {
-      await postAdminSettings({ gemini_api_key: "" });
-      showAdminMsg(el.adminSaveMsg, "Đã xoá key Gemini tuỳ chỉnh (quay về biến môi trường máy chủ).", true);
+      await postAdminSettings({ gemini_api_key: "", gemini_keys_mode: "replace" });
+      showAdminMsg(el.adminSaveMsg, "Đã xoá toàn bộ key Gemini tuỳ chỉnh (quay về biến môi trường máy chủ).", true);
     } catch (err) {
       showAdminMsg(el.adminSaveMsg, err.message, false);
     }
@@ -3618,8 +3803,8 @@
   el.clearGroqBtn?.addEventListener("click", async () => {
     if (el.cfgGroqKey) el.cfgGroqKey.value = "";
     try {
-      await postAdminSettings({ groq_api_key: "" });
-      showAdminMsg(el.adminSaveMsg, "Đã xoá khoá Groq tuỳ chỉnh (quay về biến môi trường máy chủ nếu có).", true);
+      await postAdminSettings({ groq_api_key: "", groq_keys_mode: "replace" });
+      showAdminMsg(el.adminSaveMsg, "Đã xoá toàn bộ khoá Groq tuỳ chỉnh (quay về biến môi trường máy chủ nếu có).", true);
     } catch (err) {
       showAdminMsg(el.adminSaveMsg, err.message, false);
     }
@@ -3670,8 +3855,14 @@
       const fSec = el.cfgFbSecret ? el.cfgFbSecret.value.trim() : "";
       const newPw = el.cfgNewAdminPw ? el.cfgNewAdminPw.value.trim() : "";
 
-      if (newKey) payload.gemini_api_key = newKey;
-      if (newGroqKey) payload.groq_api_key = newGroqKey;
+      if (newKey) {
+        payload.gemini_api_key = newKey;
+        payload.gemini_keys_mode = el.cfgGeminiAppend?.checked ? "append" : "replace";
+      }
+      if (newGroqKey) {
+        payload.groq_api_key = newGroqKey;
+        payload.groq_keys_mode = el.cfgGroqAppend?.checked ? "append" : "replace";
+      }
       if (el.cfgGroqWhisper) payload.groq_whisper_model = el.cfgGroqWhisper.value;
       if (el.cfgGroqLlm) payload.groq_llm_model = el.cfgGroqLlm.value;
       if (newCookies) payload.cookies_text = newCookies;

@@ -13,6 +13,8 @@ services:
         value: gemini-3.5-flash-lite
       - key: GROQ_API_KEY
         sync: false
+      - key: GROQ_API_KEYS
+        sync: false
       - key: GROQ_WHISPER_MODEL
         value: whisper-large-v3-turbo
       - key: GROQ_LLM_MODEL

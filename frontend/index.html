@@ -9,9 +9,9 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;0,800;1,600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <link rel="icon" type="image/png" href="./favicon.png?v=2027an">
+  <link rel="icon" type="image/png" href="./favicon.png?v=2027ao">
   <!-- PWA: cài web thành App trên iPhone (Safari) & Android (Chrome) -->
-  <link rel="manifest" href="./manifest.webmanifest?v=2027an">
+  <link rel="manifest" href="./manifest.webmanifest?v=2027ao">
   <meta name="theme-color" content="#070e17">
   <meta name="application-name" content="Dịch Phim">
   <meta name="mobile-web-app-capable" content="yes">
@@ -19,10 +19,10 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="Dịch Phim">
   <meta name="format-detection" content="telephone=no">
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=2027an">
-  <link rel="stylesheet" href="./styles.css?v=2027an">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=2027ao">
+  <link rel="stylesheet" href="./styles.css?v=2027ao">
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" defer></script>
-  <script src="./app.js?v=2027an" defer></script>
+  <script src="./app.js?v=2027ao" defer></script>
 </head>
 <body>
   <!-- Lớp hiệu ứng ánh sáng nền & Canvas hoạt hoạ tương tác theo 3 chủ đề (tắt hoàn toàn khi phát phim / toàn màn hình) -->
@@ -560,7 +560,7 @@
   <header class="topbar">
     <a href="./" class="brand" id="brand-link" aria-label="Quân Học Giỏi – trang chủ">
       <span class="brand-logo-wrap">
-        <img class="brand-mark brand-logo" src="./logo.png?v=2027an" alt="Logo Đình Quân" width="40" height="40">
+        <img class="brand-mark brand-logo" src="./logo.png?v=2027ao" alt="Logo Đình Quân" width="40" height="40">
         <!-- Mũ Ông Già Noel gắn góc phải logo -->
         <svg class="santa-hat-badge" viewBox="0 0 46 38" aria-hidden="true">
           <defs>
@@ -581,7 +581,7 @@
           <span class="brand-walker-stage" aria-hidden="true">
             <span class="brand-walker-track">
               <span class="brand-walker-mover">
-                <img class="brand-walker-sprite" src="./assets/anxin-walk.webp?v=2027an" alt="" width="33" height="28" decoding="async">
+                <img class="brand-walker-sprite" src="./assets/anxin-walk.webp?v=2027ao" alt="" width="33" height="28" decoding="async">
               </span>
             </span>
             <span class="brand-walker-bar"></span>
@@ -705,7 +705,7 @@
           <div class="upload-progress-stage">
             <div class="progress-runner-layer" aria-hidden="true">
               <div class="progress-panda-mover" id="upload-panda-mover">
-                <img class="progress-panda-sprite" src="./assets/gautruc-run.webp?v=2027an" alt="" width="38" height="44" decoding="async">
+                <img class="progress-panda-sprite" src="./assets/gautruc-run.webp?v=2027ao" alt="" width="38" height="44" decoding="async">
               </div>
             </div>
             <div class="upload-progress-track"><i id="upload-progress-bar"></i></div>
@@ -968,7 +968,7 @@
             <div class="progress-stage" id="status-progress">
               <div class="progress-runner-layer" aria-hidden="true">
                 <div class="progress-panda-mover" id="status-panda-mover">
-                  <img class="progress-panda-sprite" src="./assets/gautruc-run.webp?v=2027an" alt="" width="43" height="50" decoding="async">
+                  <img class="progress-panda-sprite" src="./assets/gautruc-run.webp?v=2027ao" alt="" width="43" height="50" decoding="async">
                 </div>
               </div>
               <div class="progress-track"><i id="status-bar"></i></div>
@@ -1382,7 +1382,7 @@
       <section class="dpanel" id="dpanel-author" role="tabpanel" aria-labelledby="dtab-author" hidden>
         <div class="author-card">
           <div class="author-crest-wrap">
-            <div class="author-crest"><img src="./logo.png?v=2027an" alt="Logo Nguyễn Đình Quân"></div>
+            <div class="author-crest"><img src="./logo.png?v=2027ao" alt="Logo Nguyễn Đình Quân"></div>
             <svg class="santa-hat-badge hat-lg" viewBox="0 0 46 38" aria-hidden="true">
               <path d="M5,23 C10,5 25,1 35,12 C38,15 40,20 40,24 C34,19 25,18 22,22 Z" fill="url(#santaHatGrad)" stroke="#8c0c1d" stroke-width="0.8"/>
               <path d="M12,17 C16,10 24,8 31,13" fill="none" stroke="rgba(255,255,255,.38)" stroke-width="1.8" stroke-linecap="round"/>
@@ -1495,14 +1495,28 @@
             <button type="button" class="link-btn-sm danger" id="admin-logout-btn">Khoá lại</button>
           </div>
 
+          <div class="ai-pool-bar" id="ai-pool-bar">
+            <div class="ai-pool-summary" id="ai-pool-summary">Đang đọc trạng thái cụm khoá Gemini &amp; Groq…</div>
+            <div class="cookie-tools">
+              <button type="button" class="btn btn-ghost btn-sm" id="test-ai-keys-btn">Kiểm tra tất cả key</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="reset-ai-cd-btn">Làm mới cooldown</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="refresh-ai-pool-btn">Cập nhật</button>
+            </div>
+          </div>
+
           <div class="field">
             <div class="field-row">
               <label class="field-label" for="cfg-gemini-key">Gemini API Keys (Hỗ trợ xoay vòng nhiều key)</label>
               <span class="status-tag" id="cfg-key-badge">Đang kiểm tra…</span>
             </div>
+            <div class="ai-key-list" id="cfg-gemini-key-list" hidden></div>
             <textarea class="text-area" id="cfg-gemini-key" rows="3" spellcheck="false" autocomplete="off"
-                      placeholder="Nhập 1 hoặc nhiều GEMINI_API_KEY (mỗi dòng 1 key hoặc cách nhau bằng dấu phẩy — hệ thống tự xoay vòng khi hết hạn mức; để trống nếu giữ nguyên)…"></textarea>
-            <small class="help-text" id="cfg-gemini-pool-note">Hỗ trợ nhiều key cùng lúc (hoặc biến môi trường <code>GEMINI_API_KEYS</code> / <code>GEMINI_API_KEY_1..20</code> trên Render). Khi 1 key chạm 429, hệ thống tự xoay sang key kế tiếp trong 0ms.</small>
+                      placeholder="Nhập 1 hoặc nhiều GEMINI_API_KEY (mỗi dòng 1 key, dấu phẩy hoặc dán cả dòng GEMINI_API_KEY_1=AIza… — để trống nếu giữ nguyên)…"></textarea>
+            <label class="ai-mode-row">
+              <input type="checkbox" id="cfg-gemini-append" checked>
+              <span>Thêm nối tiếp vào danh sách xoay vòng hiện có (bỏ chọn để ghi đè toàn bộ key tuỳ chỉnh)</span>
+            </label>
+            <small class="help-text" id="cfg-gemini-pool-note">Hỗ trợ nhiều key cùng lúc (hoặc biến môi trường <code>GEMINI_API_KEYS</code> / <code>GEMINI_API_KEY_1..50</code> trên Render). Khi 1 key chạm 429 hoặc lỗi, hệ thống cô lập riêng key đó và tự xoay sang key kế tiếp trong 0ms.</small>
           </div>
 
           <div class="field">
@@ -1524,8 +1538,13 @@
               <label class="field-label" for="cfg-groq-key">Groq API Keys (gsk_… · Hỗ trợ xoay vòng nhiều key)</label>
               <span class="status-tag" id="cfg-groq-badge">Chưa gắn key dự phòng</span>
             </div>
+            <div class="ai-key-list" id="cfg-groq-key-list" hidden></div>
             <textarea class="text-area" id="cfg-groq-key" rows="2" spellcheck="false" autocomplete="off"
-                      placeholder="Nhập 1 hoặc nhiều GROQ_API_KEY (mỗi dòng 1 key hoặc cách nhau bằng dấu phẩy — để trống nếu giữ nguyên)…"></textarea>
+                      placeholder="Nhập 1 hoặc nhiều GROQ_API_KEY (mỗi dòng 1 key, dấu phẩy hoặc dán GROQ_API_KEY_1=gsk_… — để trống nếu giữ nguyên)…"></textarea>
+            <label class="ai-mode-row">
+              <input type="checkbox" id="cfg-groq-append" checked>
+              <span>Thêm nối tiếp vào danh sách khoá Groq hiện có (bỏ chọn để ghi đè toàn bộ key Groq tuỳ chỉnh)</span>
+            </label>
             <div class="select">
               <select id="cfg-groq-whisper-model" aria-label="Mô hình Groq Whisper nhận dạng giọng nói">
                 <option value="whisper-large-v3-turbo">Groq STT: whisper-large-v3-turbo (Siêu tốc 216x · khuyên dùng)</option>
@@ -1544,7 +1563,7 @@
             <div class="cookie-tools">
               <button type="button" class="btn btn-ghost btn-sm" id="clear-groq-btn">Xoá khoá Groq tuỳ chỉnh</button>
             </div>
-            <small class="help-text" id="cfg-groq-pool-note">Khi tất cả khoá Gemini chạm giới hạn 429 hoặc lỗi, máy chủ tự động chuyển sang <b>Groq Cloud (Whisper + LLM)</b> không tốn RAM Render, rồi tự quay lại Gemini ngay khi hết cooldown.</small>
+            <small class="help-text" id="cfg-groq-pool-note">Khi tất cả khoá Gemini chạm giới hạn 429 hoặc lỗi, máy chủ tự động chuyển sang <b>Groq Cloud (Whisper + LLM)</b> xoay vòng nhiều key (<code>GROQ_API_KEYS</code> / <code>GROQ_API_KEY_1..50</code>), 0 MB RAM Render, rồi tự quay lại Gemini ngay khi hết cooldown.</small>
           </div>
 
           <div class="admin-section-title">BytePlus Speech / CapCut BV TTS Chính Thức (Tuỳ chọn)</div>
