@@ -1440,7 +1440,7 @@ class Job:
                     self.log(f"Gemini chạm hạn mức → đã tự động dự phòng sang Groq AI{detail_tag}")
                 elif self.active_engine == "gemini" and prev_eng == "groq":
                     self.log(f"Khoá Gemini đã sẵn sàng trở lại → tự động quay về Gemini AI{detail_tag}")
-        if res.get("language"):
+        if res.get("language") and (res.get("segments") or not self.language):
             self.language = res["language"]
 
         need_prosody = opts_snap.voice != "off" and audio_peak >= 0.002
@@ -1458,7 +1458,7 @@ class Job:
                 raw_en = translator._parse_timestamp_sec(s.get("end", raw_st + 1.2), dur)
                 st = min(max(0.0, raw_st + av_shift), max_st)
                 en = min(max(st + 0.28, raw_en + av_shift), dur)
-                if not tr:
+                if not tr or not translator._has_speakable_text(tr):
                     continue
                 prev_end = built[-1]["end"] if built else 0.0
                 # Căn chỉnh mốc mở/khép khẩu hình theo năng lượng khởi phát giọng nói thực tế trong PCM (kéo lùi nếu AI báo trễ)

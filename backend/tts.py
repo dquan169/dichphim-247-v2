@@ -991,6 +991,8 @@ async def synth_fit(
     ưu tiên BytePlus BV gốc nếu đã cấu hình, tự dự phòng Edge Neural + FX PyAV in-process.
     Trả về mảng 1D float32 ở tần số VSR (24000 Hz).
     """
+    if not re.search(r"[^\W_]", str(text or ""), re.UNICODE):
+        return np.zeros((0,), np.float32)
     avail = max(avail, 0.38)
     orig = max(0.32, orig_dur if orig_dur is not None else avail)
     spd = round(min(1.50, max(0.75, float(dub_speed or 1.0))), 2)

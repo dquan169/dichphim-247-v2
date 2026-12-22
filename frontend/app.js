@@ -449,7 +449,7 @@
     {
       title: "Ngõ Vạn Gia · Tập 1: Một Sợi Mì, Ba Trăm Dặm (Bilibili)",
       url: "https://www.bilibili.com/video/BV1XDUJzSEvg",
-      thumbnail: "./assets/samples/bili-vangia.webp?v=2027bd",
+      thumbnail: "./assets/samples/bili-vangia.webp?v=2027be",
       extractor: "Bilibili",
       voice: "auto", ai_voice: "ai_review",
       note: "Hoạt hình Trung siêu cuốn — thử chế độ Nam & Nữ tự phân vai!",
@@ -457,7 +457,7 @@
     {
       title: "Điệp Viên 327: Nhiệm Vụ Tiệm Cắt Tóc (YouTube)",
       url: "https://www.youtube.com/watch?v=mN0zPOpADL4",
-      thumbnail: "./assets/samples/yt-agent327.webp?v=2027bd",
+      thumbnail: "./assets/samples/yt-agent327.webp?v=2027be",
       extractor: "YouTube",
       voice: "auto", ai_voice: "ai_review",
       note: "Phim hành động hài 3D cực mượt — dịch phim ảnh siêu tự nhiên!",
@@ -465,7 +465,7 @@
     {
       title: "Review Phim: Ngày Kinh Hoàng · The Day After Tomorrow (Douyin)",
       url: "https://www.douyin.com/video/7457561378014989577",
-      thumbnail: "./assets/samples/dy-dayafter.webp?v=2027bd",
+      thumbnail: "./assets/samples/dy-dayafter.webp?v=2027be",
       extractor: "Douyin",
       voice: "ai", ai_voice: "ai_review",
       note: "Thử ngay giọng CapCut Review Phim Hot chuẩn điện ảnh!",
@@ -473,7 +473,7 @@
     {
       title: "Kiểu Tóc Phim Thần Tượng 2000 Biến Đâu Mất Rồi? (Bilibili)",
       url: "https://www.bilibili.com/video/BV1hFUszFEfo",
-      thumbnail: "./assets/samples/bili-phim2000.webp?v=2027bd",
+      thumbnail: "./assets/samples/bili-phim2000.webp?v=2027be",
       extractor: "Bilibili",
       voice: "female", ai_voice: "capcut_sweet",
       note: "Bình luận phim siêu thú vị — hợp giọng Nữ Hoài My truyền cảm!",
@@ -481,7 +481,7 @@
     {
       title: "Sprite Fright · Hoạt Hình Kinh Dị Hài 80s (YouTube)",
       url: "https://www.youtube.com/watch?v=_cMxraX_5RE",
-      thumbnail: "./assets/samples/yt-sprite.webp?v=2027bd",
+      thumbnail: "./assets/samples/yt-sprite.webp?v=2027be",
       extractor: "YouTube",
       voice: "auto", ai_voice: "ai_review",
       note: "Thoại tiếng Anh dồn dập — thuyết minh khớp khẩu hình từng nhân vật!",
@@ -489,7 +489,7 @@
     {
       title: "Review Phim Sci-Fi: Con Đường Tử Thần Vũ Trụ (Douyin)",
       url: "https://www.douyin.com/video/7531345827143470378",
-      thumbnail: "./assets/samples/dy-space.webp?v=2027bd",
+      thumbnail: "./assets/samples/dy-space.webp?v=2027be",
       extractor: "Douyin",
       voice: "ai", ai_voice: "ai_review",
       note: "Khoa học viễn tưởng gay cấn — nghe giọng review cực đã tai!",
@@ -1878,11 +1878,12 @@
 
   function renderBilingualTitle(node, origTitle, trTitle) {
     if (!node) return;
-    const orig = cleanTitleText(origTitle) || "…";
+    const rawOrig = cleanTitleText(origTitle);
+    const orig = (rawOrig && rawOrig !== "…" && rawOrig !== "...") ? rawOrig : "Đang lấy thông tin…";
     const tr = cleanTitleText(trTitle);
     node.textContent = "";
     node.append(document.createTextNode(orig));
-    if (tr && tr.toLowerCase() !== orig.toLowerCase()) {
+    if (tr && tr.toLowerCase() !== orig.toLowerCase() && tr !== "…" && tr !== "...") {
       const sep = document.createElement("span");
       sep.className = "title-tr-sep";
       sep.textContent = "—";
@@ -1891,6 +1892,7 @@
       trEl.textContent = tr;
       node.append(sep, trEl);
     }
+    node.dataset.renderedKey = `${orig}||${tr || ""}`;
     node.title = formatBilingualTitle(orig, tr);
   }
 
@@ -3745,7 +3747,7 @@
       return api(item.thumb_path);
     }
     const raw = (item && (item.thumbnail || item.fallback_thumb)) || "";
-    if (raw.startsWith("./assets/")) return raw.includes("?") ? raw : `${raw}?v=2027bd`;
+    if (raw.startsWith("./assets/")) return raw.includes("?") ? raw : `${raw}?v=2027be`;
     return normalizeThumbUrl(raw);
   }
 
@@ -3757,7 +3759,7 @@
       if (!it || !it.url) continue;
       const thumbUrl = resolveSampleThumbUrl(it);
       const fallbackRaw = it.fallback_thumb || "./assets/samples/bili-vangia.webp";
-      const fallbackUrl = fallbackRaw.includes("?") ? fallbackRaw : `${fallbackRaw}?v=2027bd`;
+      const fallbackUrl = fallbackRaw.includes("?") ? fallbackRaw : `${fallbackRaw}?v=2027be`;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "sample-card";
@@ -3986,8 +3988,8 @@
           ? `${prettyGm} · ${geminiReady}/${geminiCount} key`
           : (geminiCooling ? `${prettyGm} (nghỉ 429)` : prettyGm);
         const gTip = geminiCount > 1
-          ? `Mô hình ${rawGm || "gemini-4-neon"} · Xoay vòng ${geminiCount} khoá Gemini (sẵn sàng ${geminiReady}/${geminiCount})${hasGroq ? ` + dự phòng Groq (${groqReady}/${groqCount} key)` : ""}`
-          : `Mô hình ${rawGm || "gemini-4-neon"} · Hệ thống AI trực tuyến${hasGroq ? ` · Dự phòng Groq (${groqReady}/${groqCount} key)` : ""}`;
+          ? `Mô hình ${rawGm || "gemini-helium"} · Xoay vòng ${geminiCount} khoá Gemini (sẵn sàng ${geminiReady}/${geminiCount})${hasGroq ? ` + dự phòng Groq (${groqReady}/${groqCount} key)` : ""}`
+          : `Mô hình ${rawGm || "gemini-helium"} · Hệ thống AI trực tuyến${hasGroq ? ` · Dự phòng Groq (${groqReady}/${groqCount} key)` : ""}`;
         el.sys.append(chipEl(geminiCooling ? "standby" : "on", gLabel, gTip));
       } else if (hasGroq) {
         const qLabel = groqCount > 1 ? `Groq AI · ${groqReady}/${groqCount} key` : "Groq AI";
@@ -4132,7 +4134,7 @@
 
   function populateAdminSettings(pub) {
     if (!pub) return;
-    el.cfgModel.value = pub.model || "gemini-4-neon";
+    el.cfgModel.value = pub.model || "gemini-helium";
     const pool = pub.ai_pool || {};
     const gKeys = Array.isArray(pub.masked_keys) ? pub.masked_keys : (pub.masked_key ? [pub.masked_key] : []);
     const gCount = Number(pub.gemini_key_count || gKeys.length || 0);
@@ -5264,6 +5266,7 @@
       progress: null,
       thumb: data.info?.thumbnail || jobFallbackInfo?.thumbnail || undefined,
     });
+    if (el.title) el.title.dataset.renderedKey = "";
     update(data);
     persistActiveJob(true);
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -5605,7 +5608,16 @@
     if (!trTitle && isTranslatableTitle(rawTitle)) {
       requestTitleTranslation(rawTitle, targetLang, (tr) => applyTranslatedTitleEverywhere(rawTitle, tr));
     }
-    if (rawTitle !== prevTitle || trTitle !== prevTitleTr || !el.title.textContent) {
+    const curTitleTxt = (el.title && el.title.textContent ? el.title.textContent : "").trim();
+    const wantTitleKey = `${cleanTitleText(rawTitle) || "Đang lấy thông tin…"}||${cleanTitleText(trTitle) || ""}`;
+    if (
+      rawTitle !== prevTitle
+      || trTitle !== prevTitleTr
+      || !curTitleTxt
+      || curTitleTxt === "…"
+      || curTitleTxt === "..."
+      || (el.title && el.title.dataset.renderedKey !== wantTitleKey)
+    ) {
       renderBilingualTitle(el.title, rawTitle, trTitle);
       document.title = info.title ? `${formatBilingualTitle(info.title, trTitle)} · Quân Học Giỏi` : "Quân Học Giỏi";
     }
