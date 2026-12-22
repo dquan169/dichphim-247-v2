@@ -24,7 +24,20 @@ SETTINGS_FILE = DATA_DIR / "runtime_settings.json"
 COOKIES_FILE = DATA_DIR / "cookies.txt"
 
 # Gemini – dùng để nhận dạng giọng nói + dịch (ưu tiên gemini-4-neon → gemini-helium, hỗ trợ xoay vòng nhiều API key tự động)
-DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-neon")
+_LEGACY_ENV_GEMINI_MODELS = frozenset({
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+})
+_raw_env_gemini_model = (os.getenv("GEMINI_MODEL") or "").strip()
+_lock_env_gemini_model = (os.getenv("GEMINI_MODEL_LOCK") or "").strip() == "1"
+if not _raw_env_gemini_model or (
+    not _lock_env_gemini_model and _raw_env_gemini_model.lower() in _LEGACY_ENV_GEMINI_MODELS
+):
+    DEFAULT_GEMINI_MODEL = "gemini-4-neon"
+else:
+    DEFAULT_GEMINI_MODEL = _raw_env_gemini_model
 _tb = os.getenv("GEMINI_THINKING_BUDGET")
 GEMINI_THINKING_BUDGET = int(_tb) if _tb not in (None, "") else None
 

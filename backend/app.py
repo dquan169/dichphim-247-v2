@@ -335,6 +335,7 @@ async def health():
     pool = translator.get_ai_pool_status()
     return {
         "gemini": pub["has_gemini_key"],
+        "gemini_model": config.get_gemini_model(),
         "gemini_key_count": pub["gemini_key_count"],
         "gemini_ready_keys": pool["gemini_ready_keys"],
         "gemini_in_cooldown": pool["gemini_in_cooldown"],
