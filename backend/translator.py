@@ -1333,7 +1333,7 @@ async def _gemini_generate_with_surface_retry(
             alt_surface = "aistudio" if surface == "vertex" else "vertex"
             alt_models = _ordered_gemini_models(time.time(), backend=alt_surface)
             alt_model = model_name if model_name in alt_models else (alt_models[0] if alt_models else model_name)
-            alt_timeout = min(per_req_cap, max(6.0, deadline - time.time()))
+            alt_timeout = min(per_req_cap, max(4.5, deadline - time.time()))
             try:
                 resp2 = await _gemini_generate_once(
                     key, alt_model, alt_surface, contents, alt_timeout, deadline, per_req_cap,
@@ -1490,10 +1490,11 @@ async def _gemini_transcribe_translate(
     contents = [types.Part.from_bytes(data=audio_mp3, mime_type="audio/mpeg"),
                 _prompt(duration, target, context, title, trans_style=style)]
     has_groq = config.has_groq_key() and not groq_in_cooldown()
-    # Khi đã gắn Groq dự phòng khoẻ, giới hạn thời gian thử Gemini gọn (~18s) để đủ thử 2 key rồi chuyển mượt sang Groq siêu tốc
-    max_attempts = min(len(candidates), max(4, len(keys)) if has_groq else max(8, len(keys) * 2))
-    deadline = time.time() + (18.0 if has_groq else 45.0)
-    per_req_cap = 14.0 if has_groq else 30.0
+    # Xoay vòng luân phiên (round-robin) + failover nhanh 5.0s: nếu 1 key chậm/treo >5s lập tức chuyển sang key kế tiếp!
+    fast_timeout = max(3.5, min(8.0, float(os.getenv("GEMINI_KEY_TIMEOUT_S", "5.0") or "5.0")))
+    max_attempts = min(len(candidates), max(5, len(keys)) if has_groq else max(8, len(keys) * 2))
+    deadline = time.time() + (16.5 if has_groq else 36.0)
+    per_req_cap = fast_timeout if has_groq else max(fast_timeout, 8.0)
 
     last = None
     tried = 0
@@ -1509,10 +1510,12 @@ async def _gemini_transcribe_translate(
         if now < _gemini_key_cooldown.get(fp, 0.0) or now < _gemini_model_dead.get((backend, model_name), 0.0) or now < _gemini_pair_cooldown.get((fp, model_name), 0.0):
             continue
         tried += 1
-        req_timeout = min(per_req_cap, max(6.0, deadline - now))
+        # 2 lượt đầu dùng ngưỡng chuyển nhanh 5.0s để tránh kẹt key chậm; từ lượt 3 nới nhẹ lên 7.5s cho đoạn thoại dày
+        attempt_cap = fast_timeout if tried <= 2 else min(8.5 if has_groq else 14.0, max(fast_timeout + 2.5, per_req_cap))
+        req_timeout = min(attempt_cap, max(3.5, deadline - now))
         try:
             resp, used_model, used_surface = await _gemini_generate_with_surface_retry(
-                key_idx, key, fp, model_name, backend, contents, req_timeout, deadline, per_req_cap,
+                key_idx, key, fp, model_name, backend, contents, req_timeout, deadline, attempt_cap,
             )
             raw_text = _extract_gemini_text_or_raise(resp, used_model)
             data = _extract_json_object(raw_text)
@@ -1604,12 +1607,13 @@ async def _gemini_transcribe_translate(
             continue
         except (errors.ServerError, asyncio.TimeoutError, json.JSONDecodeError, GeminiError, Exception) as e:
             last = e
-            cool_s = 15.0 if isinstance(e, GeminiError) else (35.0 if isinstance(e, asyncio.TimeoutError) else 60.0)
+            # Chỉ tạm nghỉ ngắn ở cấp cặp (key, model) để key tự hồi phục nhanh (giữ đủ 10/10 ready) và xoay ngay sang key kế tiếp!
+            cool_s = 12.0 if isinstance(e, asyncio.TimeoutError) else (15.0 if isinstance(e, (GeminiError, errors.ServerError)) else 20.0)
             with _pool_lock:
                 _gemini_pair_cooldown[(fp, model_name)] = time.time() + cool_s
                 _ai_stats["gemini_rotations"] += 1
             _record_key_err(_gemini_key_health, fp, getattr(e, "code", None), f"Tạm bận: {type(e).__name__}")
-            log.warning("Gemini %s · %s tạm bận (%s) → tự xoay vòng key/model kế tiếp", _key_tag(key_idx, key), model_name, e)
+            log.warning("Gemini %s · %s quá %.1fs / tạm bận (%s) → chuyển ngay sang key kế tiếp", _key_tag(key_idx, key), model_name, req_timeout, type(e).__name__)
             continue
     raise GeminiError(f"Gemini hết hạn mức hoặc tạm bận trên tất cả khoá ({len(keys)} key): {last}")
 

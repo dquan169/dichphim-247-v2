@@ -17,6 +17,7 @@ import uuid
 import httpx
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -160,6 +161,7 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "X-Client-Id", "X-Admin-Token", "Range"],
     expose_headers=["Content-Disposition", "Content-Length", "Content-Range", "Accept-Ranges"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 
 @app.middleware("http")
@@ -1385,4 +1387,20 @@ async def media_file(job_id: str, name: str):
     return FileResponse(path, media_type="video/mp2t", headers={"Cache-Control": "public, max-age=3600"})
 
 
-app.mount("/", StaticFiles(directory=config.FRONTEND_DIR, html=True), name="frontend")
+class _CachedStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope):
+        resp = await super().get_response(path, scope)
+        if resp.status_code == 200:
+            p = (path or "").lstrip("/")
+            if not p or p in ("index.html", "sw.js", "backend.json"):
+                resp.headers["Cache-Control"] = "no-cache"
+            elif p.startswith("dist/") or re.search(r"\.[0-9a-f]{8}\.min\.(?:js|css)$", p):
+                resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            elif p.startswith(("assets/", "icons/")) or p.endswith((".webp", ".png", ".ico", ".svg", ".woff2")):
+                resp.headers["Cache-Control"] = "public, max-age=2592000"
+            elif p.endswith((".js", ".css", ".webmanifest")):
+                resp.headers["Cache-Control"] = "public, max-age=86400"
+        return resp
+
+
+app.mount("/", _CachedStaticFiles(directory=config.FRONTEND_DIR, html=True), name="frontend")

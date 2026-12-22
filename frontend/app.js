@@ -70,10 +70,11 @@
     } catch { /* ignore */ }
   }
 
-  // Xoá sạch kho API công khai cũ trên trình duyệt khách (từ bản mới chỉ chủ sở hữu mới được cấu hình API)
+  // Xoá sạch kho API công khai cũ & cache URL backend khỏi localStorage (luôn đọc mới từ backend.json để không lệch môi trường)
   try {
     localStorage.removeItem("dpl-vault");
     localStorage.removeItem("dpl-api-base");
+    localStorage.removeItem("dichphim_api_base");
   } catch { /* ignore */ }
 
   let adminToken = "";
@@ -124,20 +125,10 @@
     return h;
   }
 
-  const API_BASE_KEY = "dichphim_api_base";
   const DEFAULT_HF_API_BASE = "https://dichphim-live.onrender.com";
   const isHfStaticHost = () => location.hostname.endsWith(".hf.space");
-  function loadCachedApiBase() {
-    try {
-      const v = String(localStorage.getItem(API_BASE_KEY) || "").trim().replace(/\/+$/, "");
-      return /^https?:\/\//i.test(v) ? v : "";
-    } catch { return ""; }
-  }
-  function saveCachedApiBase(val) {
-    if (!val || !/^https?:\/\//i.test(val)) return;
-    try { localStorage.setItem(API_BASE_KEY, val); } catch { /* ignore */ }
-  }
-  let apiBase = isHfStaticHost() ? (loadCachedApiBase() || DEFAULT_HF_API_BASE) : "";
+  // KHÔNG lưu cache địa chỉ backend vào localStorage: luôn đọc trực tiếp từ ./backend.json (chỉ nhớ ngắn hạn 30s trong RAM)
+  let apiBase = isHfStaticHost() ? DEFAULT_HF_API_BASE : "";
   let apiBaseResolvedAt = 0;
   let apiBasePromise = null;
   let backendOnline = false;
@@ -187,10 +178,8 @@
       if (cfg) {
         apiBase = cfg;
         apiBaseResolvedAt = Date.now();
-        saveCachedApiBase(cfg);
       } else if (!apiBase) {
-        // Không bao giờ xoá apiBase về "" trên HF Static Space khi mạng chập chờn — tránh bắn nhầm sang HF gây lỗi 404 giả!
-        apiBase = loadCachedApiBase() || DEFAULT_HF_API_BASE;
+        apiBase = DEFAULT_HF_API_BASE;
       }
       return apiBase;
     })().finally(() => {
@@ -223,7 +212,6 @@
     statusPandaMover: $("#status-panda-mover"),
     playBtn: $("#play-btn"), resumeJobBtn: $("#resume-job-btn"), retryBtn: $("#retry-btn"),
     errScanBtn: $("#error-scan-btn"), errUploadBtn: $("#error-upload-btn"), errCookiesBtn: $("#error-cookies-btn"), statusHomeBtn: $("#status-home-btn"),
-    audioUnlockBtn: $("#audio-unlock-btn"),
     bufferWaitPill: $("#buffer-wait-pill"), bufferWaitText: $("#buffer-wait-text"),
     fsRotateBtn: $("#fs-rotate-btn"), fsRotateLabel: $("#fs-rotate-label"),
     fsFillBtn: $("#fs-fill-btn"), fsFillLabel: $("#fs-fill-label"),
@@ -255,7 +243,6 @@
     wslotStyle: $("#wslot-style"), wslotTransStyle: $("#wslot-trans-style"), wslotSpeed: $("#wslot-speed"),
     fxToggleBtn: $("#fx-toggle-btn"), fxToggleLabel: $("#fx-toggle-label"),
     ecoToggleBtn: $("#eco-toggle-btn"), ecoToggleLabel: $("#eco-toggle-label"),
-    drawerEcoBtn: $("#drawer-eco-btn"), drawerEcoLabel: $("#drawer-eco-label"),
     festiveCanvas: $("#festive-canvas"),
     menuBtn: $("#menu-btn"), menuUserDot: $("#menu-user-dot"),
     drawerBackdrop: $("#drawer-backdrop"), drawer: $("#side-drawer"), closeDrawerBtn: $("#close-drawer-btn"),
@@ -311,12 +298,40 @@
     samplesGrid: $("#samples-grid"), samplesDailyBadge: $("#samples-daily-badge"),
   };
 
-  // ---------------- settings ----------------
+  // ---------------- settings (lọc theo whitelist + có version & TTL hết hạn, tuyệt đối không lưu config API) ----------------
+  const SETTINGS_KEY = "dpl-settings";
+  const SETTINGS_SCHEMA_VERSION = 5;
+  const SETTINGS_TTL_MS = 30 * 86400 * 1000;
+  const SETTINGS_WHITELIST = new Set([
+    "voice", "female_voice", "male_voice", "ai_voice", "dub_style", "dub_speed", "trans_style",
+    "audio_mode", "chunk_seconds", "target_lang", "sub_mode", "sub_size",
+    "dub_vol", "orig_speech_vol", "orig_vol", "theme", "fx", "eco",
+    "vol_v2", "vol_v3", "vol_v4", "sub_v2", "chunk_v2", "theme_v3", "theme_v4", "tet2027_auto_v1",
+  ]);
+  function pickWhitelistedSettings(src) {
+    const out = {};
+    if (!src || typeof src !== "object") return out;
+    for (const k of Object.keys(src)) {
+      if (SETTINGS_WHITELIST.has(k)) out[k] = src[k];
+    }
+    return out;
+  }
   let settings = { ...DEFAULTS };
   let rawSavedSettings = {};
   try {
-    rawSavedSettings = JSON.parse(localStorage.getItem("dpl-settings") || "{}");
-    if (rawSavedSettings && typeof rawSavedSettings === "object") Object.assign(settings, rawSavedSettings);
+    const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "null");
+    if (parsed && typeof parsed === "object") {
+      if (parsed._v === SETTINGS_SCHEMA_VERSION && Number.isFinite(parsed._ts) && (Date.now() - parsed._ts) <= SETTINGS_TTL_MS && parsed.data && typeof parsed.data === "object") {
+        rawSavedSettings = pickWhitelistedSettings(parsed.data);
+      } else if (!("_v" in parsed) && !("_ts" in parsed)) {
+        // Di chuyển nhẹ cài đặt giao diện cũ sang định dạng mới có whitelist + version + timestamp (bỏ sạch trường lạ)
+        rawSavedSettings = pickWhitelistedSettings(parsed);
+      } else {
+        // Hết hạn TTL hoặc lệch version → xoá cache cũ để nạp lại mặc định mới
+        localStorage.removeItem(SETTINGS_KEY);
+      }
+      Object.assign(settings, rawSavedSettings);
+    }
   } catch { /* ignore */ }
   // Nâng cấp tự động sang bộ trộn 3 kênh độc lập (thuyết minh 130%, giọng nói gốc tách riêng 0%, âm thanh nền & nhạc hát gốc giữ nguyên 100%)
   if (!rawSavedSettings.vol_v4) {
@@ -377,7 +392,15 @@
   }
   settings.fx = settings.fx !== false;
   settings.eco = Boolean(settings.eco);
-  const save = () => { try { localStorage.setItem("dpl-settings", JSON.stringify(settings)); } catch { /* ignore */ } };
+  const save = () => {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+        _v: SETTINGS_SCHEMA_VERSION,
+        _ts: Date.now(),
+        data: pickWhitelistedSettings(settings),
+      }));
+    } catch { /* ignore */ }
+  };
   if (isTet2027EraActive() && !rawSavedSettings.tet2027_auto_v1) {
     settings.tet2027_auto_v1 = true;
     save();
@@ -449,7 +472,7 @@
     {
       title: "Ngõ Vạn Gia · Tập 1: Một Sợi Mì, Ba Trăm Dặm (Bilibili)",
       url: "https://www.bilibili.com/video/BV1XDUJzSEvg",
-      thumbnail: "./assets/samples/bili-vangia.webp?v=2027bf",
+      thumbnail: "./assets/samples/bili-vangia.webp?v=2027bg",
       extractor: "Bilibili",
       voice: "auto", ai_voice: "ai_review",
       note: "Hoạt hình Trung siêu cuốn — thử chế độ Nam & Nữ tự phân vai!",
@@ -457,7 +480,7 @@
     {
       title: "Điệp Viên 327: Nhiệm Vụ Tiệm Cắt Tóc (YouTube)",
       url: "https://www.youtube.com/watch?v=mN0zPOpADL4",
-      thumbnail: "./assets/samples/yt-agent327.webp?v=2027bf",
+      thumbnail: "./assets/samples/yt-agent327.webp?v=2027bg",
       extractor: "YouTube",
       voice: "auto", ai_voice: "ai_review",
       note: "Phim hành động hài 3D cực mượt — dịch phim ảnh siêu tự nhiên!",
@@ -465,7 +488,7 @@
     {
       title: "Review Phim: Ngày Kinh Hoàng · The Day After Tomorrow (Douyin)",
       url: "https://www.douyin.com/video/7457561378014989577",
-      thumbnail: "./assets/samples/dy-dayafter.webp?v=2027bf",
+      thumbnail: "./assets/samples/dy-dayafter.webp?v=2027bg",
       extractor: "Douyin",
       voice: "ai", ai_voice: "ai_review",
       note: "Thử ngay giọng CapCut Review Phim Hot chuẩn điện ảnh!",
@@ -473,7 +496,7 @@
     {
       title: "Kiểu Tóc Phim Thần Tượng 2000 Biến Đâu Mất Rồi? (Bilibili)",
       url: "https://www.bilibili.com/video/BV1hFUszFEfo",
-      thumbnail: "./assets/samples/bili-phim2000.webp?v=2027bf",
+      thumbnail: "./assets/samples/bili-phim2000.webp?v=2027bg",
       extractor: "Bilibili",
       voice: "female", ai_voice: "capcut_sweet",
       note: "Bình luận phim siêu thú vị — hợp giọng Nữ Hoài My truyền cảm!",
@@ -481,7 +504,7 @@
     {
       title: "Sprite Fright · Hoạt Hình Kinh Dị Hài 80s (YouTube)",
       url: "https://www.youtube.com/watch?v=_cMxraX_5RE",
-      thumbnail: "./assets/samples/yt-sprite.webp?v=2027bf",
+      thumbnail: "./assets/samples/yt-sprite.webp?v=2027bg",
       extractor: "YouTube",
       voice: "auto", ai_voice: "ai_review",
       note: "Thoại tiếng Anh dồn dập — thuyết minh khớp khẩu hình từng nhân vật!",
@@ -489,7 +512,7 @@
     {
       title: "Review Phim Sci-Fi: Con Đường Tử Thần Vũ Trụ (Douyin)",
       url: "https://www.douyin.com/video/7531345827143470378",
-      thumbnail: "./assets/samples/dy-space.webp?v=2027bf",
+      thumbnail: "./assets/samples/dy-space.webp?v=2027bg",
       extractor: "Douyin",
       voice: "ai", ai_voice: "ai_review",
       note: "Khoa học viễn tưởng gay cấn — nghe giọng review cực đã tai!",
@@ -655,8 +678,6 @@
     document.body.classList.toggle("eco-mode", on);
     if (el.ecoToggleBtn) el.ecoToggleBtn.setAttribute("aria-pressed", String(on));
     if (el.ecoToggleLabel) el.ecoToggleLabel.textContent = on ? "Mát máy: BẬT" : "Mát máy";
-    if (el.drawerEcoBtn) el.drawerEcoBtn.setAttribute("aria-pressed", String(on));
-    if (el.drawerEcoLabel) el.drawerEcoLabel.textContent = on ? "🔋 Chế độ Mát máy / Tiết kiệm pin: ĐANG BẬT" : "🔋 Chế độ Mát máy / Tiết kiệm pin: Tắt";
   }
 
   function toggleEcoMode() {
@@ -790,7 +811,6 @@
     if (settings.fx && !settings.eco && typeof bumpFxActivity === "function") bumpFxActivity();
   });
   el.ecoToggleBtn?.addEventListener("click", toggleEcoMode);
-  el.drawerEcoBtn?.addEventListener("click", toggleEcoMode);
 
   // Nút dán nhanh từ clipboard
   if (el.pasteUrlBtn) {
@@ -2471,6 +2491,8 @@
       const img = document.createElement("img");
       img.src = avatarUrl;
       img.alt = "";
+      img.loading = "lazy";
+      img.decoding = "async";
       img.referrerPolicy = "no-referrer";
       img.onerror = () => { node.textContent = initial; };
       node.replaceChildren(img);
@@ -2762,8 +2784,7 @@
   }
 
   function updateAudioUnlockBanner() {
-    // Không bao giờ hiện nút cam che giữa khung hình video gây khó chịu
-    if (el.audioUnlockBtn) el.audioUnlockBtn.hidden = true;
+    /* Đã bỏ biểu ngữ nút cam che khung hình video */
   }
 
   const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -3161,17 +3182,6 @@
     renderVolumeUi();
     prefetchAudioStems();
     syncDualAudio(false);
-  });
-
-  el.audioUnlockBtn?.addEventListener("click", () => {
-    ensureAudioContext(true);
-    resumeAudioContext(true);
-    userNativeMuted = false;
-    iosPreferNativeUnmuted = true;
-    setVideoMutedByApp(false);
-    applyAudioGains(true);
-    updateAudioUnlockBanner();
-    syncDualAudio(true);
   });
 
   // Tôn trọng thao tác bấm bật/tắt loa của người dùng trong trình phát (bỏ qua hoàn toàn các lần app tự tắt/bật loa & độ trễ sự kiện trên iOS Safari)
@@ -3747,7 +3757,7 @@
       return api(item.thumb_path);
     }
     const raw = (item && (item.thumbnail || item.fallback_thumb)) || "";
-    if (raw.startsWith("./assets/")) return raw.includes("?") ? raw : `${raw}?v=2027bf`;
+    if (raw.startsWith("./assets/")) return raw.includes("?") ? raw : `${raw}?v=2027bg`;
     return normalizeThumbUrl(raw);
   }
 
@@ -3759,7 +3769,7 @@
       if (!it || !it.url) continue;
       const thumbUrl = resolveSampleThumbUrl(it);
       const fallbackRaw = it.fallback_thumb || "./assets/samples/bili-vangia.webp";
-      const fallbackUrl = fallbackRaw.includes("?") ? fallbackRaw : `${fallbackRaw}?v=2027bf`;
+      const fallbackUrl = fallbackRaw.includes("?") ? fallbackRaw : `${fallbackRaw}?v=2027bg`;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "sample-card";
@@ -3832,16 +3842,27 @@
     }));
   }
 
+  const DAILY_SAMPLES_CACHE_VERSION = 2;
+  const DAILY_SAMPLES_TTL_MS = 6 * 3600 * 1000;
+
   function hydrateDailySamplesFromStorage() {
     const today = getVietnamDayInfo();
     updateDailySamplesBadge(today.shortLabel);
     try {
       const cached = JSON.parse(localStorage.getItem(DAILY_SAMPLES_STORAGE_KEY) || "null");
-      if (cached && cached.day_key === today.dayKey && Array.isArray(cached.items) && cached.items.length >= 3) {
+      const fresh = cached
+        && cached._v === DAILY_SAMPLES_CACHE_VERSION
+        && Number.isFinite(cached._ts)
+        && (Date.now() - cached._ts) <= DAILY_SAMPLES_TTL_MS
+        && cached.day_key === today.dayKey
+        && Array.isArray(cached.items)
+        && cached.items.length >= 3;
+      if (fresh) {
         renderDailySampleCards(cached.items, cached);
         dailySamplesLoadedDay = cached.day_key;
         return true;
       }
+      if (cached) localStorage.removeItem(DAILY_SAMPLES_STORAGE_KEY);
     } catch { /* ignore */ }
     return false;
   }
@@ -3862,7 +3883,11 @@
         if (data && data.day_key && Array.isArray(data.items) && data.items.length >= 3) {
           dailySamplesLoadedDay = data.day_key;
           try {
-            localStorage.setItem(DAILY_SAMPLES_STORAGE_KEY, JSON.stringify(data));
+            localStorage.setItem(DAILY_SAMPLES_STORAGE_KEY, JSON.stringify({
+              ...data,
+              _v: DAILY_SAMPLES_CACHE_VERSION,
+              _ts: Date.now(),
+            }));
           } catch { /* ignore */ }
           renderDailySampleCards(data.items, data);
         }
@@ -6370,12 +6395,38 @@
     });
   }
 
-  function startPlayer() {
+  let hlsLoadPromise = null;
+  function ensureHlsJs() {
+    if (window.Hls) return Promise.resolve(window.Hls);
+    if (hlsLoadPromise) return hlsLoadPromise;
+    const hlsUrl = (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.hlsSrc)
+      || "./dist/hls.min.js";
+    hlsLoadPromise = new Promise((resolve) => {
+      const s = document.createElement("script");
+      s.src = hlsUrl;
+      s.async = true;
+      const done = () => resolve(window.Hls || null);
+      const timer = setTimeout(done, 8000);
+      s.onload = () => { clearTimeout(timer); done(); };
+      s.onerror = () => { clearTimeout(timer); hlsLoadPromise = null; resolve(null); };
+      document.head.appendChild(s);
+    });
+    return hlsLoadPromise;
+  }
+
+  async function startPlayer() {
     started = true;
     clearTimeout(playerReadyTimer);
     if (isYtMode()) {
       startYouTubePlayer();
       return;
+    }
+
+    const curJobId = job ? job.id : null;
+    const hasMse = Boolean(window.MediaSource || window.ManagedMediaSource);
+    if (!window.Hls && hasMse && !IS_IOS) {
+      await ensureHlsJs();
+      if (!job || job.id !== curJobId || !started) return;
     }
 
     el.ytHost.hidden = true;
@@ -6384,7 +6435,7 @@
     setVideoMutedByApp(false);
     const src = api(job.playlist);
     const isLive = !!(job.info && job.info.is_live);
-    const canHlsJs = Boolean(window.Hls && Hls.isSupported());
+    const canHlsJs = Boolean(window.Hls && window.Hls.isSupported());
     usingNativeHls = !canHlsJs && Boolean(el.video.canPlayType("application/vnd.apple.mpegurl"));
 
     // Chỉ gắn crossorigin="anonymous" cho hls.js (Chrome/Edge/Firefox).
@@ -6864,7 +6915,6 @@
     document.body.classList.remove("watching-playing");
     el.player.classList.remove("is-paused");
     scheduleAudioSuspend(1500);
-    if (el.audioUnlockBtn) el.audioUnlockBtn.hidden = true;
     if (el.restartStartBtn) el.restartStartBtn.hidden = true;
     if (hls) { hls.destroy(); hls = null; }
     userNativeMuted = false;
@@ -7637,7 +7687,6 @@
     const isStandalone = () => mq("(display-mode: standalone)") || mq("(display-mode: fullscreen)") || mq("(display-mode: minimal-ui)") || navigator.standalone === true;
 
     const topBtn = $("#install-app-btn");
-    const drawerBtn = $("#drawer-install-btn");
     const guide = $("#install-guide");
     const toast = $("#pwa-update-toast");
     const toastText = toast?.querySelector("span");
@@ -7651,7 +7700,6 @@
       document.documentElement.classList.toggle("is-standalone", standalone);
       const canPrompt = Boolean(deferredPrompt);
       if (topBtn) topBtn.hidden = standalone || !(canPrompt || isIOS || isAndroid);
-      if (drawerBtn) drawerBtn.hidden = standalone || !(canPrompt || isIOS || isAndroid);
     }
 
     function openGuide() {
@@ -7752,7 +7800,6 @@
     try { window.matchMedia("(display-mode: standalone)").addEventListener("change", refreshButtons); } catch { /* ignore */ }
 
     topBtn?.addEventListener("click", install);
-    drawerBtn?.addEventListener("click", install);
     $("#install-guide-close")?.addEventListener("click", closeGuide);
     $("#install-guide-ok")?.addEventListener("click", closeGuide);
     guide?.addEventListener("click", (e) => { if (e.target === guide) closeGuide(); });

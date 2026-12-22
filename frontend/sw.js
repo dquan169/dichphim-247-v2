@@ -1,37 +1,25 @@
 /* Service Worker – Quân Học Giỏi · Dịch Phim AI (PWA cài app iOS & Android)
- * - Lưu sẵn "vỏ ứng dụng" (HTML/CSS/JS/icon) để mở app nhanh & vẫn mở được khi mất mạng.
+ * - Chỉ lưu sẵn "vỏ ứng dụng" tối giản (HTML/CSS/JS/logo.webp) để tải cực nhẹ trên 4G.
+ * - Tài nguyên có mã băm nội dung (/dist/*.min.js|css): Cache-First tức thì (0ms).
  * - KHÔNG BAO GIỜ chặn/lưu cache: /api/*, /media/* (HLS, mp3), /auth*, backend.json,
- *   yêu cầu khác domain (backend Render, Google Fonts, CDN hls.js), yêu cầu Range, phương thức ≠ GET.
+ *   yêu cầu khác domain (backend Render, Google Fonts), yêu cầu Range, phương thức ≠ GET.
  */
-const VERSION = "2027bf";
+const VERSION = "2027bg";
 const SHELL_CACHE = `dichphim-shell-${VERSION}`;
 const SHELL_ASSETS = [
   "./",
   "./index.html",
-  `./styles.css?v=${VERSION}`,
-  `./app.js?v=${VERSION}`,
+  "./dist/styles.0672b171.min.css",
+  "./dist/app.e16f7d01.min.js",
   `./manifest.webmanifest?v=${VERSION}`,
-  `./logo.png?v=${VERSION}`,
-  `./favicon.png?v=${VERSION}`,
-  "./apple-touch-icon.png",
-  `./icons/icon-192.png?v=${VERSION}`,
-  `./icons/icon-512.png?v=${VERSION}`,
-  `./icons/maskable-512.png?v=${VERSION}`,
-  `./icons/apple-touch-icon.png?v=${VERSION}`,
-  `./assets/anxin-walk.webp?v=${VERSION}`,
-  `./assets/gautruc-run.webp?v=${VERSION}`,
-  `./assets/samples/bili-vangia.webp?v=${VERSION}`,
-  `./assets/samples/bili-phim2000.webp?v=${VERSION}`,
-  `./assets/samples/yt-agent327.webp?v=${VERSION}`,
-  `./assets/samples/yt-sprite.webp?v=${VERSION}`,
-  `./assets/samples/dy-dayafter.webp?v=${VERSION}`,
-  `./assets/samples/dy-space.webp?v=${VERSION}`,
+  `./logo.webp?v=${VERSION}`,
 ];
+
+const IMMUTABLE_DIST_RE = /\/dist\/[a-z0-9._-]+\.[0-9a-f]{8}\.min\.(?:js|css)$/i;
 
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL_CACHE);
-    // Thêm từng file một: thiếu 1 file cũng không làm hỏng cả quá trình cài đặt.
     await Promise.all(SHELL_ASSETS.map(async (u) => {
       try {
         const res = await fetch(u, { cache: "reload" });
@@ -69,7 +57,7 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   let url;
   try { url = new URL(req.url); } catch { return; }
-  if (isBypass(req, url)) return; // để trình duyệt tự xử lý, không qua cache
+  if (isBypass(req, url)) return;
 
   // Điều hướng trang: ưu tiên mạng (luôn bản mới nhất), mất mạng → vỏ app đã lưu.
   if (req.mode === "navigate") {
@@ -94,7 +82,22 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // File tĩnh cùng domain: trả cache ngay, đồng thời cập nhật nền (stale-while-revalidate).
+  // Tài nguyên đã gắn mã băm nội dung (/dist/*.<hash>.min.js|css): Cache-First tức thì, không tốn thêm request mạng!
+  if (IMMUTABLE_DIST_RE.test(url.pathname)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(SHELL_CACHE);
+      const cached = await cache.match(req);
+      if (cached) return cached;
+      const res = await fetch(req);
+      if (res && res.ok && res.type === "basic") {
+        event.waitUntil(cache.put(req, res.clone()).catch(() => {}));
+      }
+      return res;
+    })());
+    return;
+  }
+
+  // Ảnh & tệp tĩnh khác cùng domain: stale-while-revalidate (tải lười theo nhu cầu, không nặng băng thông màn đầu).
   event.respondWith((async () => {
     const cache = await caches.open(SHELL_CACHE);
     const cached = await cache.match(req);
