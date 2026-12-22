@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -101,6 +102,7 @@ _ai_stats: dict = {
     "gemini_ok": 0,
     "groq_ok": 0,
     "whisper_ok": 0,
+    "empty_rescues": 0,
     "gemini_rotations": 0,
     "groq_rotations": 0,
     "groq_fallbacks": 0,
@@ -295,6 +297,32 @@ def _get_groq_client() -> httpx.AsyncClient:
     return _GROQ_CLIENT
 
 
+def _gemini_safety_settings() -> list | None:
+    """Tắt bộ lọc an toàn mặc định quá gắt trên phim hành động/kịch tính để Gemini không trả rỗng trên cảnh đánh nhau/tranh cãi."""
+    ss_cls = getattr(types, "SafetySetting", None)
+    hc_enum = getattr(types, "HarmCategory", None)
+    hb_enum = getattr(types, "HarmBlockThreshold", None)
+    if ss_cls is None or hc_enum is None or hb_enum is None:
+        return None
+    thresh = getattr(hb_enum, "OFF", None) or getattr(hb_enum, "BLOCK_NONE", None)
+    if thresh is None:
+        return None
+    out = []
+    for cat_name in (
+        "HARM_CATEGORY_HARASSMENT",
+        "HARM_CATEGORY_HATE_SPEECH",
+        "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+        "HARM_CATEGORY_DANGEROUS_CONTENT",
+    ):
+        cat = getattr(hc_enum, cat_name, None)
+        if cat is not None:
+            try:
+                out.append(ss_cls(category=cat, threshold=thresh))
+            except Exception:
+                pass
+    return out or None
+
+
 def _gemini_gen_config(
     model_name: str,
     temperature: float = 0.25,
@@ -309,6 +337,9 @@ def _gemini_gen_config(
         response_mime_type="application/json",
         response_schema=SCHEMA,
     )
+    safety = _gemini_safety_settings()
+    if safety:
+        cfg["safety_settings"] = safety
     m = (model_name or "").lower()
     # Chỉ gửi temperature cho thế hệ 2.0 / 2.5 (Gemini 3.x / 4.x đã bỏ tham số sampling này và có thể trả 400 trên Vertex)
     if "2.0" in m or "2.5" in m:
@@ -837,6 +868,7 @@ def get_ai_pool_status() -> dict:
             "gemini_ok": _ai_stats["gemini_ok"],
             "groq_ok": _ai_stats["groq_ok"],
             "whisper_ok": _ai_stats["whisper_ok"],
+            "empty_rescues": _ai_stats.get("empty_rescues", 0),
             "whisper_loaded": _whisper_model is not None,
             "gemini_rotations": _ai_stats["gemini_rotations"],
             "groq_rotations": _ai_stats["groq_rotations"],
@@ -1095,6 +1127,57 @@ def client() -> genai.Client:
     return _client_for_key(key)
 
 
+def _parse_timestamp_sec(val, duration: float | None = None) -> float:
+    """Giải mã an toàn mốc thời gian từ AI (hỗ trợ float, '2.5s', '00:02.5', '01:02:03.4' và tự sửa nếu AI trả mili-giây)."""
+    if val is None:
+        return 0.0
+    if isinstance(val, (int, float)):
+        num = float(val)
+    else:
+        s = str(val).strip()
+        if not s:
+            return 0.0
+        s = re.sub(r"\s*s(?:ec(?:ond)?s?)?$", "", s, flags=re.IGNORECASE).strip()
+        if ":" in s:
+            parts = s.split(":")
+            try:
+                num = 0.0
+                for p in parts:
+                    num = num * 60.0 + float(p.strip().replace(",", "."))
+            except ValueError:
+                return 0.0
+        else:
+            try:
+                num = float(s.replace(",", "."))
+            except ValueError:
+                m = re.search(r"-?\d+(?:\.\d+)?", s)
+                num = float(m.group(0)) if m else 0.0
+    if not math.isfinite(num) or num < 0:
+        return 0.0
+    if duration is not None and duration > 0.5 and num > max(duration * 5.0, 60.0) and (num / 1000.0) <= duration + 5.0:
+        num = num / 1000.0
+    return num
+
+
+def _extract_gemini_text_or_raise(resp, model_name: str) -> str:
+    """Lấy text JSON từ phản hồi Gemini; phát hiện rõ phản hồi rỗng / bị bộ lọc an toàn chặn để xoay vòng hoặc dự phòng Groq thay vì trả 0 thoại giả!"""
+    pf = getattr(resp, "prompt_feedback", None)
+    block_reason = getattr(pf, "block_reason", None) if pf is not None else None
+    cands = getattr(resp, "candidates", None) or []
+    finish_reason = getattr(cands[0], "finish_reason", None) if cands else None
+    try:
+        raw_text = (getattr(resp, "text", None) or "").strip()
+    except Exception:
+        raw_text = ""
+    if not raw_text and cands:
+        parts = getattr(getattr(cands[0], "content", None), "parts", None) or []
+        raw_text = "".join(str(getattr(p, "text", "") or "") for p in parts).strip()
+    if not raw_text:
+        reason = str(block_reason or finish_reason or "EMPTY_RESPONSE")
+        raise GeminiError(f"Gemini ({model_name}) trả phản hồi rỗng / bị lọc ({reason})")
+    return raw_text
+
+
 def _prompt(
     duration: float,
     target: str,
@@ -1108,10 +1191,10 @@ def _prompt(
     return f"""You are a theatrical cinema dubbing director & lip-sync subtitle translator. Audio clip: {duration:.2f}s{f' from "{title}"' if title else ''} (may start/end mid-sentence).
 Rules:
 1. Detect spoken language (Vietnamese name in "language").
-2. Transcribe ONLY spoken dialogue/narration/interjections/whispers/shouts ("is_singing": false).
-3. SKIP ALL singing, song lyrics, OST/background vocals, chorus, humming (omit or mark "is_singing": true). If speech occurs over a song, transcribe ONLY speech. If no speech, return segments: [].
-4. Timestamps [start, end] in [0, {duration:.2f}], accurate to 0.05s (mouth open → close), non-overlapping, chronological. Split pauses >0.35s into 1.0–3.8s clauses (<=12 words).
-5. Translate into expressive, cinematic, lip-synced {tgt} matching [start, end].{cinema_rules}
+2. Transcribe EVERY spoken dialogue, narration, voiceover, shout, whisper, or short exclamation ("is_singing": false)—even when loud background music, OST, or action sound effects play underneath!
+3. ONLY mark "is_singing": true (or omit) when a vocalist is genuinely SINGING melodic song lyrics/chorus/humming. NEVER skip spoken dialogue over music. Only return segments: [] if there is truly zero spoken dialogue in the entire clip.
+4. Timestamps [start, end] as numbers in seconds within [0, {duration:.2f}], accurate to 0.05s (mouth open → close), non-overlapping, chronological. Split pauses >0.35s into 1.0–3.8s clauses (<=12 words).
+5. Always fill BOTH "text" and expressive, cinematic, lip-synced {tgt} "translation" matching [start, end].{cinema_rules}
 6. Set speaker gender (male/female/unknown) and expressive tone (normal/calm/excited/angry/sad/whisper/narrator).
 Context (keep character pronouns, names, and dramatic tone consistent):
 {ctx}"""
@@ -1128,7 +1211,7 @@ _GEMINI_MODEL_ERR_HINTS = (
 )
 _GEMINI_CFG_RETRY_HINTS = (
     "thinking", "temperature", "propertyordering", "response_schema", "schema",
-    "invalid_argument", "unsupported", "is not supported",
+    "invalid_argument", "unsupported", "is not supported", "safety", "harm",
 )
 _GEMINI_MODEL_403_HINTS = (
     "publisher model", "not enabled for express", "not supported in express",
@@ -1165,7 +1248,7 @@ async def _gemini_generate_once(
             and not any(h in low400 for h in _GEMINI_MODEL_ERR_HINTS)
             and any(h in low400 for h in _GEMINI_CFG_RETRY_HINTS)
         ):
-            # Mô hình từ chối schema/thinking/temperature → thử lại ngay với cấu hình JSON tối giản!
+            # Mô hình từ chối schema/thinking/temperature/safety → thử lại ngay với cấu hình JSON tối giản!
             return await asyncio.wait_for(
                 _client_for_key(key, surface=surface).aio.models.generate_content(
                     model=model_name, contents=contents,
@@ -1332,10 +1415,10 @@ async def _gemini_transcribe_translate(
     contents = [types.Part.from_bytes(data=audio_mp3, mime_type="audio/mpeg"),
                 _prompt(duration, target, context, title, trans_style=style)]
     has_groq = config.has_groq_key() and not groq_in_cooldown()
-    # Khi đã gắn Groq dự phòng khoẻ, giới hạn thời gian thử Gemini gọn (~14s) để chuyển mượt sang Groq siêu tốc không giật hình
+    # Khi đã gắn Groq dự phòng khoẻ, giới hạn thời gian thử Gemini gọn (~18s) để đủ thử 2 key rồi chuyển mượt sang Groq siêu tốc
     max_attempts = min(len(candidates), max(4, len(keys)) if has_groq else max(8, len(keys) * 2))
-    deadline = time.time() + (14.0 if has_groq else 45.0)
-    per_req_cap = 12.0 if has_groq else 30.0
+    deadline = time.time() + (18.0 if has_groq else 45.0)
+    per_req_cap = 14.0 if has_groq else 30.0
 
     last = None
     tried = 0
@@ -1353,28 +1436,71 @@ async def _gemini_transcribe_translate(
             resp, used_model, used_surface = await _gemini_generate_with_surface_retry(
                 key_idx, key, fp, model_name, backend, contents, req_timeout, deadline, per_req_cap,
             )
-            raw_text = (resp.text or "").strip()
-            data = _extract_json_object(raw_text) if raw_text else {}
-            if not data and raw_text:
+            raw_text = _extract_gemini_text_or_raise(resp, used_model)
+            data = _extract_json_object(raw_text)
+            if not data:
                 parsed_any = json.loads(raw_text)
                 data = parsed_any[0] if isinstance(parsed_any, list) and parsed_any and isinstance(parsed_any[0], dict) else (parsed_any if isinstance(parsed_any, dict) else {})
-            cleaned = []
-            for s in data.get("segments") or []:
+            if not isinstance(data, dict) or "segments" not in data:
+                raise json.JSONDecodeError("Gemini JSON thiếu trường segments", raw_text, 0)
+
+            raw_segs = data.get("segments") or []
+            if not isinstance(raw_segs, list):
+                raw_segs = []
+
+            cleaned: list[dict] = []
+            missing_tr_indices: list[int] = []
+            dropped_singing = 0
+            for s in raw_segs:
+                if not isinstance(s, dict):
+                    continue
                 raw_txt = str(s.get("text") or "")
                 raw_tr = str(s.get("translation") or "")
                 if _is_singing_or_non_speech(raw_txt, raw_tr, bool(s.get("is_singing"))):
+                    if bool(s.get("is_singing")) or raw_txt.strip():
+                        dropped_singing += 1
                     continue
                 txt = _strip_music_symbols(raw_txt)
                 tr = _strip_music_symbols(raw_tr)
-                if target == "vi":
+                if target == "vi" and tr:
                     tr = _clean_cinema_vi(tr, trans_style=style)
-                if not tr or _is_pure_non_speech_label(txt, tr):
+                if not tr and not txt:
                     continue
-                s = dict(s)
-                s["text"] = txt
-                s["translation"] = tr
-                cleaned.append(s)
+                if _is_pure_non_speech_label(txt, tr):
+                    continue
+                st_val = _parse_timestamp_sec(s.get("start", 0.0), duration)
+                en_val = _parse_timestamp_sec(s.get("end", st_val + 1.5), duration)
+                if en_val <= st_val:
+                    en_val = min(duration, st_val + 1.2)
+                row = dict(s)
+                row["start"] = round(min(max(0.0, st_val), max(0.0, duration - 0.32)), 3)
+                row["end"] = round(min(max(row["start"] + 0.28, en_val), duration), 3)
+                row["text"] = txt
+                row["translation"] = tr
+                if not tr and txt:
+                    missing_tr_indices.append(len(cleaned))
+                cleaned.append(row)
+
+            # Nếu Gemini chép được lời gốc nhưng bỏ trống trường "translation" → tự dịch bù ngay thay vì vứt bỏ câu thoại!
+            if missing_tr_indices:
+                try:
+                    sample_m = " ".join(cleaned[k]["text"] for k in missing_tr_indices)
+                    is_hist_m = style == "historical" or (style == "cinema" and _detect_cinematic_genre(title, context, sample_m) == "historical")
+                    mt_trs = await _free_translate_lines(
+                        [cleaned[k]["text"] for k in missing_tr_indices],
+                        target,
+                        is_historical=is_hist_m,
+                        trans_style=style,
+                    )
+                    for k, mtr in zip(missing_tr_indices, mt_trs):
+                        cleaned[k]["translation"] = (mtr or cleaned[k]["text"]).strip()
+                except Exception:
+                    for k in missing_tr_indices:
+                        cleaned[k]["translation"] = cleaned[k]["text"]
+            cleaned = [x for x in cleaned if x.get("translation")]
+
             data["segments"] = cleaned
+            data["_dropped_singing"] = dropped_singing
             data["engine"] = "gemini"
             data["engine_detail"] = f"Gemini key #{key_idx + 1} · {used_model}"
             _record_key_ok(_gemini_key_health, fp, used_model)
@@ -1392,9 +1518,9 @@ async def _gemini_transcribe_translate(
             last = e
             _handle_gemini_client_error(e, key_idx, key, fp, model_name)
             continue
-        except (errors.ServerError, asyncio.TimeoutError, json.JSONDecodeError, Exception) as e:
+        except (errors.ServerError, asyncio.TimeoutError, json.JSONDecodeError, GeminiError, Exception) as e:
             last = e
-            cool_s = 35.0 if isinstance(e, asyncio.TimeoutError) else 60.0
+            cool_s = 15.0 if isinstance(e, GeminiError) else (35.0 if isinstance(e, asyncio.TimeoutError) else 60.0)
             with _pool_lock:
                 _gemini_pair_cooldown[(fp, model_name)] = time.time() + cool_s
                 _ai_stats["gemini_rotations"] += 1
@@ -1472,15 +1598,23 @@ def _is_pure_non_speech_label(txt: str, tr: str) -> bool:
 
 
 def _is_singing_or_non_speech(raw_txt: str, raw_tr: str = "", is_singing: bool = False) -> bool:
-    """Lọc bỏ hoàn toàn đoạn hát / nhạc hát nền / lời bài hát để giữ nguyên âm nhạc gốc, không dịch và không thuyết minh."""
+    """Lọc bỏ đoạn hát / lời bài hát thật sự để giữ nguyên âm nhạc gốc,
+    nhưng KHÔNG xoá nhầm câu thoại thường chỉ vì có 1 ký tự nốt nhạc lạc bên cạnh lời thoại trên nền BGM.
+    """
     if is_singing:
         return True
     for raw in (raw_txt, raw_tr):
-        s = str(raw or "")
+        s = str(raw or "").strip()
         if not s:
             continue
-        if any(ch in s for ch in _MUSIC_NOTE_CHARS):
-            return True
+        note_count = sum(s.count(ch) for ch in _MUSIC_NOTE_CHARS)
+        if note_count > 0:
+            stripped = _strip_music_symbols(s)
+            if not stripped:
+                return True
+            wrapped = (s[0] in _MUSIC_NOTE_CHARS and s[-1] in _MUSIC_NOTE_CHARS)
+            if wrapped or note_count >= 2:
+                return True
         low = s.lower()
         if any(tag in low for tag in _SINGING_TAG_MARKERS):
             return True
@@ -1521,10 +1655,10 @@ async def transcribe_translate_youtube_chunk(
     prompt = f"""You are a theatrical cinema dubbing director & lip-sync subtitle translator for this {dur:.1f}s YouTube clip ({start_s:.1f}s–{end_s:.1f}s{f' of "{title}"' if title else ''}).
 Rules:
 1. Detect spoken language (Vietnamese name in "language").
-2. Transcribe ONLY spoken dialogue/narration ("is_singing": false).
-3. SKIP ALL singing, song lyrics, OST/background vocals, chorus, humming (omit or mark "is_singing": true). If speech occurs over music, transcribe ONLY speech. If no speech, return segments: [].
-4. Timestamps [start, end] RELATIVE to clip start (0.0 to {dur:.1f}), accurate to 0.05s (mouth open → close), non-overlapping, chronological. Split pauses >0.35s into 1.0–4.0s clauses.
-5. Translate into expressive, cinematic, lip-synced {tgt} matching [start, end].{cinema_rules}
+2. Transcribe EVERY spoken dialogue, narration, voiceover, shout, whisper, or short exclamation ("is_singing": false)—even when loud background music, OST, or sound effects play underneath!
+3. ONLY mark "is_singing": true (or omit) when a vocalist is genuinely SINGING melodic song lyrics/chorus/humming. NEVER skip spoken dialogue over music. Only return segments: [] if there is truly zero spoken dialogue.
+4. Timestamps [start, end] as numbers in seconds RELATIVE to clip start (0.0 to {dur:.1f}), accurate to 0.05s (mouth open → close), non-overlapping, chronological. Split pauses >0.35s into 1.0–4.0s clauses.
+5. Always fill BOTH "text" and expressive, cinematic, lip-synced {tgt} "translation" matching [start, end].{cinema_rules}
 6. Set speaker gender (male/female/unknown) and expressive tone (normal/calm/excited/angry/sad/whisper/narrator).
 Context (keep character pronouns, names, and dramatic tone consistent):
 {ctx}"""
@@ -1556,39 +1690,60 @@ Context (keep character pronouns, names, and dramatic tone consistent):
             resp, used_model, _ = await _gemini_generate_with_surface_retry(
                 key_idx, key, fp, model_name, backend, contents, req_timeout, deadline, 40.0,
             )
-            raw_text = (resp.text or "").strip()
-            data = _extract_json_object(raw_text) if raw_text else {}
-            if not data and raw_text:
+            raw_text = _extract_gemini_text_or_raise(resp, used_model)
+            data = _extract_json_object(raw_text)
+            if not data:
                 parsed_any = json.loads(raw_text)
                 data = parsed_any[0] if isinstance(parsed_any, list) and parsed_any and isinstance(parsed_any[0], dict) else (parsed_any if isinstance(parsed_any, dict) else {})
+            if not isinstance(data, dict) or "segments" not in data:
+                raise json.JSONDecodeError("Gemini YouTube JSON thiếu trường segments", raw_text, 0)
             raw_segs = data.get("segments") or []
+            if not isinstance(raw_segs, list):
+                raw_segs = []
 
             # Chuẩn hoá mốc thời gian: xử lý mượt cả khi Gemini trả mốc tương đối (0..dur) lẫn mốc tuyệt đối (start_s..end_s)
-            abs_votes = sum(1 for s in raw_segs if float(s.get("start", 0)) >= start_s - 0.8)
-            use_abs = start_s >= 5.0 and len(raw_segs) > 0 and abs_votes >= max(1, len(raw_segs) // 2) and any(
-                float(s.get("end", 0)) > dur + 1.5 for s in raw_segs
+            parsed_spans = [
+                (
+                    _parse_timestamp_sec(s.get("start", 0.0)),
+                    _parse_timestamp_sec(s.get("end", 0.0)),
+                )
+                for s in raw_segs
+                if isinstance(s, dict)
+            ]
+            abs_votes = sum(1 for st_v, _ in parsed_spans if st_v >= start_s - 0.8)
+            use_abs = start_s >= 5.0 and len(parsed_spans) > 0 and abs_votes >= max(1, len(parsed_spans) // 2) and any(
+                en_v > dur + 1.5 for _, en_v in parsed_spans
             )
 
             cleaned = []
+            missing_tr_indices: list[int] = []
             for s in raw_segs:
+                if not isinstance(s, dict):
+                    continue
                 raw_txt = str(s.get("text") or "")
                 raw_tr = str(s.get("translation") or "")
                 if _is_singing_or_non_speech(raw_txt, raw_tr, bool(s.get("is_singing"))):
                     continue
                 txt = _strip_music_symbols(raw_txt)
                 tr = _strip_music_symbols(raw_tr)
-                if target == "vi":
+                if target == "vi" and tr:
                     tr = _clean_cinema_vi(tr, trans_style=style)
-                if not tr or tr.lower() == target.lower() or tr.lower() == LANG_NAMES.get(target, "").lower():
+                if tr and (tr.lower() == target.lower() or tr.lower() == LANG_NAMES.get(target, "").lower()):
+                    tr = ""
+                if not tr and not txt:
                     continue
                 if _is_pure_non_speech_label(txt, tr):
                     continue
-                st = float(s.get("start", 0)) - (start_s if use_abs else 0.0)
-                en = float(s.get("end", st + 2.0)) - (start_s if use_abs else 0.0)
+                st_raw = _parse_timestamp_sec(s.get("start", 0.0), None if use_abs else dur)
+                en_raw = _parse_timestamp_sec(s.get("end", st_raw + 2.0), None if use_abs else dur)
+                st = st_raw - (start_s if use_abs else 0.0)
+                en = en_raw - (start_s if use_abs else 0.0)
                 if en <= 0.05 or st >= dur - 0.05:
                     continue
                 st = max(0.0, min(dur - 0.3, st))
                 en = max(st + 0.35, min(dur, en))
+                if not tr and txt:
+                    missing_tr_indices.append(len(cleaned))
                 cleaned.append({
                     "start": round(st, 2),
                     "end": round(en, 2),
@@ -1597,6 +1752,23 @@ Context (keep character pronouns, names, and dramatic tone consistent):
                     "gender": s.get("gender") if s.get("gender") in ("male", "female") else "unknown",
                     "tone": s.get("tone") or "normal",
                 })
+
+            if missing_tr_indices:
+                try:
+                    sample_m = " ".join(cleaned[k]["text"] for k in missing_tr_indices)
+                    is_hist_m = style == "historical" or (style == "cinema" and _detect_cinematic_genre(title, context, sample_m) == "historical")
+                    mt_trs = await _free_translate_lines(
+                        [cleaned[k]["text"] for k in missing_tr_indices],
+                        target,
+                        is_historical=is_hist_m,
+                        trans_style=style,
+                    )
+                    for k, mtr in zip(missing_tr_indices, mt_trs):
+                        cleaned[k]["translation"] = (mtr or cleaned[k]["text"]).strip()
+                except Exception:
+                    for k in missing_tr_indices:
+                        cleaned[k]["translation"] = cleaned[k]["text"]
+            cleaned = [x for x in cleaned if x.get("translation")]
 
             lang_val = data.get("language") or ""
             lang_label = VI_LANG_LABELS.get(lang_val.lower(), lang_val) if lang_val else ""
@@ -1616,9 +1788,9 @@ Context (keep character pronouns, names, and dramatic tone consistent):
             last = e
             _handle_gemini_client_error(e, key_idx, key, fp, model_name)
             continue
-        except (errors.ServerError, asyncio.TimeoutError, json.JSONDecodeError, Exception) as e:
+        except (errors.ServerError, asyncio.TimeoutError, json.JSONDecodeError, GeminiError, Exception) as e:
             last = e
-            cool_s = 35.0 if isinstance(e, asyncio.TimeoutError) else 60.0
+            cool_s = 15.0 if isinstance(e, GeminiError) else (35.0 if isinstance(e, asyncio.TimeoutError) else 60.0)
             with _pool_lock:
                 _gemini_pair_cooldown[(fp, model_name)] = time.time() + cool_s
                 _ai_stats["gemini_rotations"] += 1
@@ -1682,13 +1854,56 @@ def _numpy_speech_spans(mono_16k: np.ndarray) -> list[tuple[float, float]]:
 def _to_mono_16k(pcm_stereo: np.ndarray | None) -> np.ndarray:
     if pcm_stereo is None or len(pcm_stereo) == 0:
         return np.zeros(0, dtype=np.float32)
-    mono = (0.5 * (pcm_stereo[:, 0] + pcm_stereo[:, 1])).astype(np.float32)
+    if pcm_stereo.ndim == 2 and pcm_stereo.shape[1] >= 2:
+        left = pcm_stereo[:, 0]
+        right = pcm_stereo[:, 1]
+        mono = (0.5 * (left + right)).astype(np.float32)
+        rms_l = float(np.sqrt(np.mean(left * left)))
+        rms_r = float(np.sqrt(np.mean(right * right)))
+        rms_m = float(np.sqrt(np.mean(mono * mono)))
+        max_ch = max(rms_l, rms_r)
+        if max_ch > 0.008 and rms_m < 0.15 * max_ch:
+            mono = (left if rms_l >= rms_r else right).astype(np.float32, copy=True)
+    else:
+        mono = np.asarray(pcm_stereo, dtype=np.float32).reshape(-1)
     target_len = int(round(len(mono) * 16000 / config.SAMPLE_RATE))
     if target_len <= 0:
         return np.zeros(0, dtype=np.float32)
     x_old = np.linspace(0.0, 1.0, len(mono), endpoint=False)
     x_new = np.linspace(0.0, 1.0, target_len, endpoint=False)
     return np.interp(x_new, x_old, mono).astype(np.float32)
+
+
+def _pcm_likely_has_speech(pcm_stereo: np.ndarray | None, duration: float = 10.0) -> bool:
+    """Kiểm tra siêu tốc (<2ms, 0 MB RAM) xem đoạn âm thanh có dải tần giọng nói 300–3400Hz rõ rệt hay không
+    để tự động đối chiếu bằng Groq Whisper khi Gemini vô tình trả 0 câu thoại.
+    """
+    if pcm_stereo is None or len(pcm_stereo) < 1600:
+        return False
+    mono_16k = _to_mono_16k(pcm_stereo)
+    if len(mono_16k) < 1600:
+        return False
+    peak = float(np.abs(mono_16k).max())
+    if peak < 0.012:
+        return False
+    nfft = 512
+    hop = 512  # 32ms @ 16kHz
+    n_frames = len(mono_16k) // hop
+    if n_frames < 8:
+        return False
+    frames = mono_16k[: n_frames * hop].reshape(n_frames, hop)
+    spec_pow = np.abs(np.fft.rfft(frames, n=nfft, axis=1)) ** 2
+    freqs = np.fft.rfftfreq(nfft, d=1.0 / 16000.0)
+    speech_mask = (freqs >= 300.0) & (freqs <= 3400.0)
+    total_e = np.sum(spec_pow, axis=1) + 1e-12
+    speech_e = np.sum(spec_pow[:, speech_mask], axis=1)
+    speech_ratio = speech_e / total_e
+    frame_rms = np.sqrt(np.mean(frames * frames, axis=1))
+    noise_floor = float(np.percentile(frame_rms, 15))
+    rms_thresh = max(0.012, min(0.06, noise_floor * 1.9))
+    active = (frame_rms >= rms_thresh) & (speech_ratio >= 0.24)
+    active_sec = float(np.sum(active)) * (hop / 16000.0)
+    return active_sec >= min(0.55, max(0.30, duration * 0.08))
 
 
 _PROSODY_WIN = 640
@@ -1959,7 +2174,7 @@ def _whisper_run(
                 initial_prompt=init_p,
                 vad_filter=False,
                 clip_timestamps=clip_ts,
-                no_speech_threshold=0.72,
+                no_speech_threshold=0.80,
                 compression_ratio_threshold=2.3,
                 repetition_penalty=1.15,
                 no_repeat_ngram_size=3,
@@ -1978,7 +2193,7 @@ def _whisper_run(
                     min_silence_duration_ms=180,
                     speech_pad_ms=120,
                 ),
-                no_speech_threshold=0.72,
+                no_speech_threshold=0.80,
                 compression_ratio_threshold=2.3,
                 repetition_penalty=1.15,
                 no_repeat_ngram_size=3,
@@ -2001,7 +2216,7 @@ def _whisper_run(
                 initial_prompt=init_p,
                 vad_filter=False,
                 language=lang_code or None,
-                no_speech_threshold=0.72,
+                no_speech_threshold=0.80,
                 compression_ratio_threshold=2.3,
                 repetition_penalty=1.15,
                 no_repeat_ngram_size=3,
@@ -2021,12 +2236,12 @@ def _whisper_run(
     for raw_s in collected:
         if _is_singing_or_non_speech(raw_s.get("raw_text", ""), raw_s.get("text", "")):
             continue
-        if raw_s["nsp"] > 0.72:
-            continue
         st0 = max(0.0, min(raw_s["start"], duration))
         en0 = max(st0 + 0.25, min(raw_s["end"], duration))
         sl_check = mono_16k[int(st0 * 16000): int(en0 * 16000)]
         rms_check = float(np.sqrt(np.mean(sl_check * sl_check))) if len(sl_check) else 0.0
+        if raw_s["nsp"] > 0.88 or (raw_s["nsp"] > 0.75 and rms_check < 0.014 and len(raw_s["text"]) <= 4):
+            continue
         if _is_hallucination(raw_s["text"], rms_check, raw_s["nsp"]):
             continue
         for cl in _split_into_clauses(raw_s, duration):
@@ -2043,6 +2258,8 @@ def _whisper_run(
                     continue
                 st = round(min(en - 0.25, items[-1]["end"]), 2)
             if en - st < 0.22:
+                en = round(min(duration, st + 0.28), 2)
+            if en - st < 0.10:
                 continue
             sl_44k = pcm_stereo[int(st * sr_full): int(en * sr_full)] if pcm_stereo is not None else None
             pros = analyze_voice_prosody(sl_44k, txt_c)
@@ -2365,6 +2582,38 @@ def _extract_json_object(raw_text: str) -> dict:
                 return parsed if isinstance(parsed, dict) else {}
             except Exception:
                 pass
+    # Cứu dữ liệu khi JSON bị cắt ngang cuối chuỗi (MAX_TOKENS / ngắt luồng): trích xuất toàn bộ object hoàn chỉnh trong "segments" hoặc "items"
+    for arr_key in ("segments", "items"):
+        km = re.search(rf'"{arr_key}"\s*:\s*\[', s)
+        if not km:
+            continue
+        dec = json.JSONDecoder()
+        pos = km.end()
+        recovered: list[dict] = []
+        n = len(s)
+        while pos < n:
+            while pos < n and s[pos] in " \t\r\n,":
+                pos += 1
+            if pos >= n or s[pos] == "]":
+                break
+            if s[pos] != "{":
+                nxt = s.find("{", pos)
+                if nxt < 0:
+                    break
+                pos = nxt
+            try:
+                obj, end_pos = dec.raw_decode(s, pos)
+                if isinstance(obj, dict):
+                    recovered.append(obj)
+                pos = end_pos
+            except Exception:
+                break
+        if recovered:
+            lang_m = re.search(r'"language"\s*:\s*"([^"]*)"', s[:km.start()])
+            out: dict = {arr_key: recovered}
+            if lang_m:
+                out["language"] = lang_m.group(1)
+            return out
     return {}
 
 
@@ -2473,8 +2722,6 @@ async def _groq_whisper_transcribe(
         if not txt or _is_singing_or_non_speech(raw_t, txt):
             continue
         nsp = float(seg.get("no_speech_prob") or 0.0)
-        if nsp > 0.72:
-            continue
         st0 = max(0.0, min(float(seg.get("start", 0.0)), duration))
         en0 = max(st0 + 0.25, min(float(seg.get("end", st0 + 1.5)), duration))
         if pcm_stereo is not None and len(pcm_stereo) > 0:
@@ -2486,6 +2733,9 @@ async def _groq_whisper_transcribe(
                 rms_check = 0.0
         else:
             rms_check = 0.05
+        # Không cắt nhầm câu thoại ngắn/kịch tính giữa cảnh nhạc nền ồn (chỉ lọc khi xác suất im lặng rất cao > 0.88 hoặc quá nhỏ)
+        if nsp > 0.88 or (nsp > 0.75 and rms_check < 0.014 and len(txt) <= 4):
+            continue
         if _is_hallucination(txt, rms_check, nsp):
             continue
 
@@ -2503,6 +2753,8 @@ async def _groq_whisper_transcribe(
                     continue
                 st = round(min(en - 0.25, items[-1]["end"]), 2)
             if en - st < 0.22:
+                en = round(min(duration, st + 0.28), 2)
+            if en - st < 0.10:
                 continue
             sl_44k = pcm_stereo[int(st * sr_full): int(en * sr_full)] if pcm_stereo is not None else None
             pros = analyze_voice_prosody(sl_44k, txt_c)
@@ -2810,9 +3062,32 @@ async def transcribe_translate(
                 last_err = ge
         return None, last_err
 
+    async def _maybe_rescue_empty_gemini(cand: dict) -> dict:
+        dropped_singing = int(cand.pop("_dropped_singing", 0) or 0)
+        if (
+            cand.get("engine") == "gemini"
+            and not cand.get("segments")
+            and dropped_singing == 0
+            and has_groq
+            and not groq_in_cooldown()
+            and _pcm_likely_has_speech(pcm_stereo, duration)
+        ):
+            log.info("Gemini trả 0 thoại trên đoạn có tín hiệu giọng nói rõ → tự đối chiếu bằng Groq Whisper để không bỏ sót thoại")
+            try:
+                groq_res = await _groq_transcribe_translate(
+                    audio_mp3, pcm_stereo, duration, target, context, title, trans_style=style
+                )
+                if groq_res.get("segments"):
+                    with _pool_lock:
+                        _ai_stats["empty_rescues"] = _ai_stats.get("empty_rescues", 0) + 1
+                    return groq_res
+            except Exception as re_err:
+                log.debug("Đối chiếu Groq Whisper cho đoạn 0 thoại gặp lỗi (%s) → giữ kết quả Gemini", re_err)
+        return cand
+
     res, last_err = await _try_cloud_once()
     if res is not None:
-        return res
+        return await _maybe_rescue_empty_gemini(res)
 
     # Nếu toàn bộ đám mây vừa vào cooldown RPM ngắn → ưu tiên chờ hồi phục (tối đa 65s) để giữ chất lượng cao & 0 MB RAM!
     if has_gemini or has_groq:
@@ -2826,7 +3101,7 @@ async def transcribe_translate(
                 await asyncio.sleep(sleep_s)
                 res2, last_err2 = await _try_cloud_once()
                 if res2 is not None:
-                    return res2
+                    return await _maybe_rescue_empty_gemini(res2)
                 if last_err2 is not None:
                     last_err = last_err2
 

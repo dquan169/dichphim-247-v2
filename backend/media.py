@@ -488,6 +488,32 @@ def _pyav_stream_start_times_sync(path: Path) -> tuple[float, float | None]:
     return v_start, a_start
 
 
+def _prepare_mono_for_ai(pcm: np.ndarray) -> np.ndarray:
+    """Chuyển PCM sang mono cho AI nhận diện giọng nói:
+    - Tự phát hiện đảo pha stereo (L + R tự triệt tiêu nhau) để chọn kênh rõ hơn thay vì gửi khoảng lặng giả.
+    - Khuếch đại nhẹ đoạn thoại nhỏ / thì thầm (peak < 0.35) CHỈ trên bản gửi AI (không đổi âm thanh gốc phát cho người xem).
+    """
+    if pcm is None or len(pcm) == 0:
+        return np.zeros((0,), np.float32)
+    if pcm.ndim == 2 and pcm.shape[1] >= 2:
+        left = pcm[:, 0]
+        right = pcm[:, 1]
+        mono = (0.5 * (left + right)).astype(np.float32)
+        rms_l = float(np.sqrt(np.mean(left * left)))
+        rms_r = float(np.sqrt(np.mean(right * right)))
+        rms_m = float(np.sqrt(np.mean(mono * mono)))
+        max_ch = max(rms_l, rms_r)
+        if max_ch > 0.008 and rms_m < 0.15 * max_ch:
+            mono = (left if rms_l >= rms_r else right).astype(np.float32, copy=True)
+    else:
+        mono = np.asarray(pcm, dtype=np.float32).reshape(-1)
+    peak = float(np.abs(mono).max()) if len(mono) else 0.0
+    if 0.0015 <= peak < 0.35:
+        gain = min(14.0, 0.65 / peak)
+        mono = np.clip(mono * gain, -0.98, 0.98).astype(np.float32, copy=False)
+    return mono
+
+
 def _pyav_extract_segment_audio_sync(raw_ts: Path, need_ai_mp3: bool = True) -> tuple[np.ndarray, bytes, float, float | None]:
     """Đọc 1 lượt duy nhất bằng PyAV in-process: lấy (v_start, a_start), giải mã 44.1kHz stereo PCM
     và căn khớp chính xác mẫu âm thanh theo v_start (cắt bỏ phần audio thừa trước khung hình đầu hoặc đệm lặng nếu audio đến sau),
@@ -540,7 +566,7 @@ def _pyav_extract_segment_audio_sync(raw_ts: Path, need_ai_mp3: bool = True) -> 
 
     mp3 = b""
     if need_ai_mp3 and len(audio) > 0:
-        mono = (0.5 * (audio[:, 0] + audio[:, 1])).astype(np.float32, copy=False)
+        mono = _prepare_mono_for_ai(audio)
         out_buf = io.BytesIO()
         _pyav_encode_mp3_sync(mono, out_buf, mono=True, bitrate="32k", src_sr=SR, out_sr=16000)
         mp3 = out_buf.getvalue()
@@ -758,18 +784,20 @@ async def decode_audio(src: Path | bytes, *, sr: int = SR, mono: bool = False) -
 
 
 async def encode_for_ai(pcm: np.ndarray) -> bytes:
-    """Nén âm thanh mono 16kHz 32k mp3 để gửi cho AI (nhẹ, nhanh)."""
+    """Nén âm thanh mono 16kHz 32k mp3 để gửi cho AI (nhẹ, nhanh, tự khuếch đại đoạn thoại nhỏ)."""
+    mono = _prepare_mono_for_ai(pcm)
+    if len(mono) == 0:
+        return b""
     if _HAS_AV:
         try:
-            return await encode_mp3_bytes(pcm, mono=True, bitrate="32k", out_sr=16000)
+            return await encode_mp3_bytes(mono, mono=True, bitrate="32k", out_sr=16000)
         except Exception:
             pass
-    in_ac = "1" if pcm.ndim == 1 else "2"
     return await run([
-        "ffmpeg", "-v", "error", "-f", "s16le", "-ar", str(SR), "-ac", in_ac, "-i", "pipe:0",
+        "ffmpeg", "-v", "error", "-f", "s16le", "-ar", str(SR), "-ac", "1", "-i", "pipe:0",
         "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k", "-compression_level", "7",
         "-threads", "1", "-f", "mp3", "-",
-    ], input=_pcm_to_s16le_bytes(pcm))
+    ], input=_pcm_to_s16le_bytes(mono))
 
 
 async def encode_for_ai_from_file(raw_ts: Path) -> bytes:

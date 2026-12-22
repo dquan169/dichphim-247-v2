@@ -349,6 +349,7 @@ async def health():
             "gemini_ok": pool.get("gemini_ok", 0),
             "groq_ok": pool.get("groq_ok", 0),
             "whisper_ok": pool.get("whisper_ok", 0),
+            "empty_rescues": pool.get("empty_rescues", 0),
             "whisper_loaded": pool.get("whisper_loaded", False),
             "gemini_surfaces": pool.get("gemini_surfaces") or {},
             "gemini_dead_models": pool.get("gemini_dead_models") or [],

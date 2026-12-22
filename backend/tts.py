@@ -649,7 +649,7 @@ def _get_gtts_client() -> httpx.AsyncClient:
     return _GTTS_CLIENT
 
 
-async def _synth_gtts_mp3_bytes(text: str, lang: str = "vi") -> bytes:
+async def _synth_gtts_mp3_bytes(text: str, lang: str = "vi", *, allow_edge_fallback: bool = True) -> bytes:
     """Tổng hợp giọng Chị Google chuẩn TikTok/CapCut (tự dự phòng sang Hoài My nếu Google tạm nghẽn)."""
     clean = _clean_for_tts(text)
     if not clean:
@@ -670,9 +670,11 @@ async def _synth_gtts_mp3_bytes(text: str, lang: str = "vi") -> bytes:
         if buf:
             return bytes(buf)
     except Exception as e:
-        log.warning("Giọng Chị Google tạm bận (%s) → tự chuyển dự phòng Hoài My", e)
+        log.warning("Giọng Chị Google tạm bận (%s)%s", e, " → tự chuyển dự phòng Hoài My" if allow_edge_fallback else "")
+    if not allow_edge_fallback:
+        return b""
     fallback_voice = VOICES.get(lang, VOICES["vi"])["female"]
-    return await _synth_mp3_bytes(clean, fallback_voice, rate=4, pitch_hz=0, lang=lang)
+    return await _synth_mp3_bytes(clean, fallback_voice, rate=4, pitch_hz=0, lang=lang, allow_gtts_fallback=False)
 
 
 def _get_bp_client() -> httpx.AsyncClient:
@@ -843,7 +845,15 @@ async def _synth_byteplus_mp3(
     return b""
 
 
-async def _synth_mp3_bytes(text: str, voice: str, rate: int = 0, pitch_hz: int = 0, lang: str = "vi") -> bytes:
+async def _synth_mp3_bytes(
+    text: str,
+    voice: str,
+    rate: int = 0,
+    pitch_hz: int = 0,
+    lang: str = "vi",
+    *,
+    allow_gtts_fallback: bool = True,
+) -> bytes:
     clean = _clean_for_tts(text)
     if not clean:
         return b""
@@ -872,6 +882,34 @@ async def _synth_mp3_bytes(text: str, voice: str, rate: int = 0, pitch_hz: int =
             last_err = e
             log.warning("Edge TTS thử lại lần %d (%s): %s", attempt + 1, clean[:32], e)
         await asyncio.sleep(0.55 * (attempt + 1))
+
+    # Nếu giọng đa ngữ (Ava/Emma/Thalita/William...) lỗi trên câu tiếng Việt ngắn → thử ngay giọng bản địa chuẩn
+    native_voice = VOICES.get(lang, VOICES["vi"])["female"]
+    if voice != native_voice:
+        try:
+            async with _WS_SEM:
+                comm = edge_tts.Communicate(
+                    clean,
+                    native_voice,
+                    rate=f"{rate:+d}%",
+                    pitch=f"{pitch_hz:+d}Hz",
+                    connect_timeout=12,
+                    receive_timeout=20,
+                )
+                buf = bytearray()
+                async for chunk in comm.stream():
+                    if chunk["type"] == "audio":
+                        buf += chunk["data"]
+            if buf:
+                return bytes(buf)
+        except Exception as e_nat:
+            last_err = e_nat
+
+    # Dự phòng cuối sang Google Translate TTS để câu thoại đã dịch tuyệt đối không bị câm thuyết minh!
+    if allow_gtts_fallback:
+        gtts_raw = await _synth_gtts_mp3_bytes(clean, lang=lang, allow_edge_fallback=False)
+        if gtts_raw:
+            return gtts_raw
 
     if last_err:
         raise last_err

@@ -539,25 +539,49 @@ class Job:
                 seg["status"] = "processing"
                 t0 = time.time()
                 try:
-                    res = await translator.transcribe_translate_youtube_chunk(
-                        watch_url,
-                        base,
-                        base + dur,
-                        self.opts.target_lang,
-                        list(self.context),
-                        self.info.get("title"),
-                        trans_style=self.opts.trans_style,
-                    )
+                    res = None
+                    for yt_attempt in range(3):
+                        try:
+                            res = await translator.transcribe_translate_youtube_chunk(
+                                watch_url,
+                                base,
+                                base + dur,
+                                self.opts.target_lang,
+                                list(self.context),
+                                self.info.get("title"),
+                                trans_style=self.opts.trans_style,
+                            )
+                            break
+                        except Exception as yt_err:
+                            if self.stopped or self.paused or yt_attempt >= 2:
+                                raise
+                            wait_s, _ = translator.earliest_recovery_wait(include_gemini=True, include_groq=False)
+                            if wait_s is not None and wait_s > 25.0:
+                                raise
+                            retry_sleep = max(2.0 * (yt_attempt + 1), min(25.5, (wait_s or 0.0) + 0.6))
+                            self.log(f"Đoạn {i + 1} (YouTube AI): thử lại lần {yt_attempt + 1} sau {retry_sleep:.0f}s ({str(yt_err)[:140]})")
+                            await asyncio.sleep(retry_sleep)
+                            if self.stopped:
+                                return
+                            await self._pause_event.wait()
+                    res = res or {"segments": []}
                     if res.get("language"):
                         self.language = res["language"]
 
                     lines = []
-                    for s in sorted(res.get("segments") or [], key=lambda x: float(x.get("start", 0))):
+                    max_st = max(0.0, dur - 0.32)
+                    ordered_yt = sorted(
+                        res.get("segments") or [],
+                        key=lambda x: translator._parse_timestamp_sec(x.get("start", 0), dur),
+                    )
+                    for s in ordered_yt:
                         tr = (s.get("translation") or "").strip()
                         if not tr:
                             continue
-                        st = min(max(0.0, float(s.get("start", 0))), dur)
-                        en = min(max(st + 0.3, float(s.get("end", st + 1.5))), dur)
+                        raw_st = translator._parse_timestamp_sec(s.get("start", 0), dur)
+                        raw_en = translator._parse_timestamp_sec(s.get("end", raw_st + 1.5), dur)
+                        st = min(max(0.0, raw_st), max_st)
+                        en = min(max(st + 0.3, raw_en), dur)
                         txt = (s.get("text") or "").strip()
                         g = s.get("gender") if s.get("gender") in ("male", "female") else "unknown"
                         tone = s.get("tone") if s.get("tone") in tts.TONE_PROSODY else "normal"
@@ -583,13 +607,24 @@ class Job:
                     seg["has_voice"] = has_voice
                     seg["voice_ver"] = gen
                     seg["status"] = "done"
+                    self._consecutive_ai_fails = 0
+                    if self.warning and len(lines) > 0:
+                        self.warning = None
                     self.log(f"Đoạn {i + 1} (YouTube AI): {len(lines)} câu · {time.time() - t0:.1f}s")
                 except Exception as e:
                     log.warning("[%s] YouTube AI đoạn %d lỗi: %s", self.id, i + 1, e)
                     seg["status"] = "failed"
                     seg["has_voice"] = False
+                    self._consecutive_ai_fails += 1
                     self.warning = str(e)[:180]
                     self.log(f"Đoạn {i + 1}: tạm bỏ qua ({str(e)[:120]})")
+                    if self._consecutive_ai_fails >= 3 and not self.stopped and not self.paused:
+                        self.warning = (
+                            "Gemini YouTube tạm nghỉ hạn mức — đã tự tạm dừng dịch để tránh bỏ sót thoại. "
+                            "Hãy đợi ít giây rồi bấm «Tiếp tục dịch»."
+                        )
+                        self.log(self.warning)
+                        await self.pause()
                 seg["took"] = round(time.time() - t0, 2)
                 self.processed_seconds += dur
                 self.ready.add(i)
@@ -1282,27 +1317,28 @@ class Job:
             seg["status"] = "processing"
             t0 = time.time()
             try:
-                try:
-                    n_lines = await self._process_inner(seg, raw, out)
-                except Exception as first_err:
-                    if self.stopped or self.paused:
-                        raise
-                    err_low = str(first_err).lower()
-                    wait_s, _ = translator.earliest_recovery_wait(
-                        include_gemini=bool(config.get_gemini_keys()),
-                        include_groq=config.has_groq_key(),
-                    )
-                    # Chỉ thử lại nhanh khi còn key sẵn sàng (wait_s == 0) hoặc sắp thoát cooldown ngắn (<= 10s)
-                    if wait_s is not None and wait_s <= 10.0 and "nghỉ hạn mức" not in err_low:
-                        retry_sleep = max(1.5, min(10.0, wait_s + 0.5))
-                        self.log(f"Đoạn {i + 1}: thử lại nhanh sau {retry_sleep:.0f}s ({str(first_err)[:180]})")
+                n_lines = 0
+                for attempt in range(3):
+                    try:
+                        n_lines = await self._process_inner(seg, raw, out)
+                        break
+                    except Exception as step_err:
+                        if self.stopped or self.paused or attempt >= 2:
+                            raise
+                        wait_s, _ = translator.earliest_recovery_wait(
+                            include_gemini=bool(config.get_gemini_keys()),
+                            include_groq=config.has_groq_key(),
+                        )
+                        # Thử lại thông minh tối đa 2 lần cho lỗi tạm thời hoặc cooldown ngắn (<= 25s) để tuyệt đối không tạo lỗ hổng mất dịch giữa video
+                        if wait_s is not None and wait_s > 25.0:
+                            raise
+                        base_wait = 2.0 * (attempt + 1)
+                        retry_sleep = max(base_wait, min(25.5, (wait_s or 0.0) + 0.6))
+                        self.log(f"Đoạn {i + 1}: thử lại lần {attempt + 1} sau {retry_sleep:.0f}s ({str(step_err)[:160]})")
                         await asyncio.sleep(retry_sleep)
                         if self.stopped:
                             return
                         await self._pause_event.wait()
-                        n_lines = await self._process_inner(seg, raw, out)
-                    else:
-                        raise
                 seg["status"] = "done"
                 self._consecutive_ai_fails = 0
                 if self.warning and n_lines > 0:
@@ -1381,7 +1417,7 @@ class Job:
         if len(audio) == 0:
             audio = np.zeros((n, 2), np.float32)
 
-        if audio_peak < 0.004:
+        if audio_peak < 0.002:
             # Đoạn hoàn toàn im lặng (intro đen / chuyển cảnh / cuối phim): bỏ qua gọi AI tiết kiệm 2–4s!
             idle_eng = "gemini" if use_gemini else ("groq" if use_groq else "whisper")
             res = {"language": None, "segments": [], "engine": idle_eng}
@@ -1407,14 +1443,21 @@ class Job:
         if res.get("language"):
             self.language = res["language"]
 
-        need_prosody = opts_snap.voice != "off" and audio_peak >= 0.004
+        need_prosody = opts_snap.voice != "off" and audio_peak >= 0.002
 
         def _build_lines() -> list[dict]:
             built = []
-            for s in sorted(res["segments"], key=lambda x: float(x.get("start", 0))):
+            max_st = max(0.0, dur - 0.32)
+            ordered = sorted(
+                res["segments"],
+                key=lambda x: translator._parse_timestamp_sec(x.get("start", 0), dur),
+            )
+            for s in ordered:
                 tr = (s.get("translation") or "").strip()
-                st = min(max(0.0, float(s.get("start", 0)) + av_shift), dur)
-                en = min(max(st + 0.28, float(s.get("end", st + 1)) + av_shift), dur)
+                raw_st = translator._parse_timestamp_sec(s.get("start", 0), dur)
+                raw_en = translator._parse_timestamp_sec(s.get("end", raw_st + 1.2), dur)
+                st = min(max(0.0, raw_st + av_shift), max_st)
+                en = min(max(st + 0.28, raw_en + av_shift), dur)
                 if not tr:
                     continue
                 prev_end = built[-1]["end"] if built else 0.0
@@ -1422,7 +1465,7 @@ class Job:
                 if len(audio) > 0:
                     st, en = media.align_lip_sync_span(audio, st, en, dur, min_start=prev_end)
                 if built and st < built[-1]["end"]:
-                    st = round(min(en - 0.24, built[-1]["end"]), 3)
+                    st = round(min(max_st, max(0.0, min(en - 0.24, built[-1]["end"]))), 3)
                     if en - st < 0.24:
                         en = round(min(dur, st + 0.28), 3)
                 txt = (s.get("text") or "").strip()
