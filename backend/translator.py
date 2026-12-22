@@ -94,6 +94,7 @@ _groq_key_cooldown: dict[str, float] = {}
 _groq_model_dead: dict[str, float] = {}
 _groq_pair_cooldown: dict[tuple[str, str], float] = {}
 _groq_key_health: dict[str, dict] = {}
+_groq_model_last_err: dict[str, str] = {}
 _groq_whisper_rr_cursor: int = 0
 _groq_llm_rr_cursor: int = 0
 
@@ -121,31 +122,27 @@ _MT_CLIENT: httpx.AsyncClient | None = None
 
 GEMINI_MODEL_CHAIN = [
     "gemini-helium",
-    "gemini-3.5-flash",
-    "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
-    "gemini-3.6-flash",
+    "gemini-3.5-flash",
     "gemini-3.8-flash",
-    "gemini-3.7-flash",
-    "gemini-3-flash-preview",
     "gemini-3.1-flash-lite",
+    "gemini-3.7-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.6-flash",
     "gemini-4-neon",
-    "gemini-2.5-flash-lite",
 ]
 
 # Danh sách mô hình hoạt động chính thức trên Vertex AI Express Mode (khoá đầu AQ.)
 VERTEX_EXPRESS_MODEL_CHAIN = [
     "gemini-helium",
-    "gemini-3.5-flash",
-    "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
-    "gemini-3.6-flash",
+    "gemini-3.5-flash",
     "gemini-3.8-flash",
-    "gemini-3.7-flash",
-    "gemini-3-flash-preview",
     "gemini-3.1-flash-lite",
+    "gemini-3.7-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.6-flash",
     "gemini-4-neon",
-    "gemini-2.5-flash-lite",
 ]
 
 GROQ_WHISPER_MODEL_CHAIN = [
@@ -153,11 +150,11 @@ GROQ_WHISPER_MODEL_CHAIN = [
     "whisper-large-v3",
 ]
 
+# Các mô hình Groq LLM đang hoạt động trên bậc Free/Developer (tháng 12/2026 — thay thế llama-3.3-70b / llama-3.1-8b / qwen3-32b đã bị Groq đóng)
 GROQ_LLM_MODEL_CHAIN = [
-    "llama-3.3-70b-versatile",
-    "meta-llama/llama-4-scout-17b-16e-instruct",
-    "qwen/qwen3-32b",
-    "llama-3.1-8b-instant",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
 ]
 
 
@@ -561,6 +558,7 @@ def reset_cooldown() -> None:
         _aq_default_surface = "vertex"
         _groq_key_cooldown.clear()
         _groq_model_dead.clear()
+        _groq_model_last_err.clear()
         _groq_pair_cooldown.clear()
         for h in _gemini_key_health.values():
             h["invalid"] = False
@@ -866,6 +864,7 @@ def get_ai_pool_status() -> dict:
             surf_counts[knd] = surf_counts.get(knd, 0) + 1
         dead_models = [f"{b}:{m}" for (b, m), exp in _gemini_model_dead.items() if now < exp][:12]
         cooling_models = [f"{b}:{m}({int(round(exp - now))}s)" for (b, m), exp in _gemini_model_cooldown.items() if now < exp][:12]
+        groq_dead = [m for m, exp in _groq_model_dead.items() if now < exp][:12]
         sample_g_err = next((_scrub_secret_text(r.get("last_error")) for r in g_rows if r.get("last_error")), None)
         sample_q_err = next((_scrub_secret_text(r.get("last_error")) for r in q_rows if r.get("last_error")), None)
 
@@ -879,6 +878,8 @@ def get_ai_pool_status() -> dict:
             "gemini_dead_models": dead_models,
             "gemini_cooling_models": cooling_models,
             "gemini_model_errors": dict(list(_gemini_model_last_err.items())[-12:]),
+            "groq_dead_models": groq_dead,
+            "groq_model_errors": dict(list(_groq_model_last_err.items())[-12:]),
             "groq_total_keys": len(q_keys),
             "groq_ready_keys": q_ready,
             "groq_llm_ready_keys": q_llm_ready,
@@ -1499,11 +1500,11 @@ async def _gemini_transcribe_translate(
                 _prompt(duration, target, context, title, trans_style=style)]
     has_groq = config.has_groq_key() and not groq_in_cooldown()
     # Xoay vòng luân phiên (round-robin) + failover nhanh kèm ghi nhớ cooldown cấp mô hình (_gemini_model_cooldown):
-    # - 6.0s đủ cho Gemini (thinking_level=LOW) phản hồi sắc nét
-    # - Khi 1 mô hình bị 429 tier_skip (cần trả phí), 503 ServerError (quá tải) hoặc 2× Timeout → bỏ qua toàn cục trên mọi đoạn kế tiếp!
-    fast_timeout = max(4.0, min(14.0, float(os.getenv("GEMINI_KEY_TIMEOUT_S", "6.0") or "6.0")))
-    max_attempts = min(len(candidates), max(10, len(keys) + 2) if has_groq else max(12, len(keys) * 2))
-    deadline = time.time() + (22.0 if has_groq else 40.0)
+    # - 5.0s đủ cho Gemini (thinking_level=LOW) phản hồi sắc nét khi Google khoẻ
+    # - Khi Google AI Studio quá tải 503 / trả phí 429 → bỏ qua toàn cục và chuyển sang Groq Cloud trong <=12s (các đoạn sau 0ms!)
+    fast_timeout = max(3.5, min(14.0, float(os.getenv("GEMINI_KEY_TIMEOUT_S", "5.0") or "5.0")))
+    max_attempts = min(len(candidates), max(8, len(keys)) if has_groq else max(12, len(keys) * 2))
+    deadline = time.time() + (12.0 if has_groq else 40.0)
     per_req_cap = fast_timeout if has_groq else max(fast_timeout, 9.5)
     t_init = time.time()
     skip_cooled = has_groq or any(
@@ -1533,9 +1534,9 @@ async def _gemini_transcribe_translate(
         ):
             continue
         tried += 1
-        # 2 lượt đầu dùng fast_timeout (mặc định 6.0s); từ lượt 3 nới nhẹ lên 8.5s cho đoạn thoại dày
-        attempt_cap = fast_timeout if tried <= 2 else min(8.5 if has_groq else 14.0, max(fast_timeout + 2.0, per_req_cap))
-        req_timeout = min(attempt_cap, max(4.0, deadline - now))
+        # 2 lượt đầu dùng fast_timeout (mặc định 5.0s); từ lượt 3 nới nhẹ lên 6.5s (khi có Groq) hoặc 14s
+        attempt_cap = fast_timeout if tried <= 2 else min(6.5 if has_groq else 14.0, max(fast_timeout + 1.5, per_req_cap))
+        req_timeout = min(attempt_cap, max(3.5, deadline - now))
         try:
             resp, used_model, used_surface = await _gemini_generate_with_surface_retry(
                 key_idx, key, fp, model_name, backend, contents, req_timeout, deadline, attempt_cap,
@@ -2719,9 +2720,11 @@ def _handle_groq_http_error(
         headers.get("x-ratelimit-reset-requests") or headers.get("x-ratelimit-reset-tokens")
         if headers else None
     )
+    short_b = _scrub_secret_text(body_text) or f"HTTP {status}"
     if status == 401:
         with _pool_lock:
             _groq_key_cooldown[fp] = now + 86400.0
+            _groq_model_last_err[model_name] = f"HTTP 401 ({stage})"
             _ai_stats["groq_rotations"] += 1
         _record_key_err(_groq_key_health, fp, status, "HTTP 401: khoá không hợp lệ", invalid=True)
         log.warning("Khoá Groq %s không hợp lệ (401, %s) → cô lập & chuyển khoá Groq kế tiếp", tag, stage)
@@ -2734,6 +2737,7 @@ def _handle_groq_http_error(
                 _groq_key_cooldown[fp] = now + cool
             else:
                 _groq_pair_cooldown[(fp, model_name)] = now + cool
+            _groq_model_last_err[model_name] = f"HTTP 403 ({stage})"
             _ai_stats["groq_rotations"] += 1
         _record_key_err(_groq_key_health, fp, 403, f"HTTP 403 ({stage}, nghỉ {int(cool)}s)", invalid=is_key_banned)
         log.warning("Groq %s trả 403 (%s, nghỉ %.0fs) → chuyển khoá Groq kế tiếp", tag, stage, cool)
@@ -2741,6 +2745,7 @@ def _handle_groq_http_error(
     if status == 404 or (status == 400 and any(k in low for k in ("model_not_found", "decommissioned", "does not exist", "not supported"))):
         with _pool_lock:
             _groq_model_dead[model_name] = now + 86400.0
+            _groq_model_last_err[model_name] = f"HTTP {status} (model_dead: {short_b[:90]})"
             _ai_stats["groq_rotations"] += 1
         log.warning("Mô hình Groq %s không khả dụng (%s, %s) → chuyển mô hình Groq kế tiếp", model_name, status, stage)
         return
@@ -2751,12 +2756,14 @@ def _handle_groq_http_error(
         ))
         with _pool_lock:
             _groq_pair_cooldown[(fp, model_name)] = now + cool
+            _groq_model_last_err[model_name] = f"HTTP 429 ({'RPD' if is_daily else f'{int(cool)}s'})"
             _ai_stats["groq_rotations"] += 1
         _record_key_err(_groq_key_health, fp, 429, f"429 {stage} ({'RPD' if is_daily else f'{int(cool)}s'})")
         log.warning("Groq %s · %s chạm giới hạn 429 (%s, nghỉ %.0fs) → xoay khoá/mô hình Groq kế tiếp", tag, model_name, stage, cool)
         return
     with _pool_lock:
         _groq_pair_cooldown[(fp, model_name)] = now + 30.0
+        _groq_model_last_err[model_name] = f"HTTP {status} ({short_b[:90]})"
         _ai_stats["groq_rotations"] += 1
     _record_key_err(_groq_key_health, fp, status, f"HTTP {status} ({stage})")
     log.warning("Groq %s · %s lỗi %s (%s) → thử khoá/mô hình Groq kế tiếp", tag, model_name, status, stage)
@@ -3094,6 +3101,8 @@ async def _groq_llm_translate(
     ]
     sys_msg = (
         f"You are a theatrical cinema dubbing director & lip-sync film translator into {tgt}.{cinema_rules}\n"
+        "ASR homophone repair: source lines come from Whisper speech-to-text, so if a word/phrase has an obvious phonetic homophone typo in context "
+        "(e.g. Chinese '叫什么剑' for '较什么劲', or similar spoken homophones in any language), silently infer the true spoken idiom from context and translate its genuine natural meaning faithfully.\n"
         "Return ONLY valid JSON with key 'items': an array of objects {id, translation, tone, gender, is_singing}. "
         "Every spoken line MUST have a 100% faithful, natural translation (NEVER output bare '...' / '.' / '…'). "
         "tone must be one of: normal, calm, excited, angry, sad, whisper, narrator. "
@@ -3115,7 +3124,7 @@ async def _groq_llm_translate(
     used_llm = ""
 
     max_attempts = max(6, len(config.get_groq_keys()) * 2)
-    deadline = time.time() + 34.0
+    deadline = time.time() + 20.0
     tried = 0
 
     for key_idx, key, fp, model_name in candidates:
@@ -3125,7 +3134,7 @@ async def _groq_llm_translate(
         if now < _groq_key_cooldown.get(fp, 0.0) or now < _groq_model_dead.get(model_name, 0.0) or now < _groq_pair_cooldown.get((fp, model_name), 0.0):
             continue
         tried += 1
-        req_timeout = min(24.0, max(7.0, deadline - now))
+        req_timeout = min(12.0, max(5.0, deadline - now))
         base_body = {
             "model": model_name,
             "messages": [
@@ -3134,20 +3143,30 @@ async def _groq_llm_translate(
             ],
             "temperature": 0.22,
         }
+        ml = model_name.lower()
+        extra_params: dict = {}
+        if ml.startswith("qwen/"):
+            extra_params["reasoning_effort"] = "none"
+        elif "gpt-oss" in ml:
+            extra_params["reasoning_effort"] = "low"
+            extra_params["include_reasoning"] = False
         try:
             r = await hc.post(
                 f"{_GROQ_API_BASE}/chat/completions",
                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                json={**base_body, "response_format": {"type": "json_object"}},
+                json={**base_body, **extra_params, "response_format": {"type": "json_object"}},
                 timeout=req_timeout,
             )
-            # Một số model Groq thỉnh thoảng trả 400 json_validate_failed khi ép response_format strict → thử lại ngay không ép strict JSON
-            if r.status_code == 400 and any(k in (r.text or "").lower() for k in ("json_validate_failed", "response_format")):
+            # Một số model Groq trả 400 khi gặp response_format strict hoặc tham số reasoning → thử lại ngay bằng payload gọn chuẩn OpenAI
+            if r.status_code == 400 and any(
+                k in (r.text or "").lower()
+                for k in ("json_validate_failed", "response_format", "reasoning_effort", "include_reasoning", "reasoning_format")
+            ):
                 r = await hc.post(
                     f"{_GROQ_API_BASE}/chat/completions",
                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                     json=base_body,
-                    timeout=min(20.0, max(6.0, deadline - time.time())),
+                    timeout=min(12.0, max(5.0, deadline - time.time())),
                 )
             if r.status_code == 200:
                 j = r.json()
@@ -3179,11 +3198,14 @@ async def _groq_llm_translate(
                             parsed_map[rid] = row
                     if parsed_map:
                         used_llm = model_name
+                        with _pool_lock:
+                            _groq_model_last_err[model_name] = "OK"
                         _record_key_ok(_groq_key_health, fp, model_name)
                         break
                 # Phản hồi JSON rỗng/lệch định dạng → ghi nhận lỗi chẩn đoán & thử mô hình kế tiếp
                 with _pool_lock:
                     _groq_pair_cooldown[(fp, model_name)] = time.time() + 45.0
+                    _groq_model_last_err[model_name] = "HTTP 200 (JSON lệch)"
                     _ai_stats["groq_rotations"] += 1
                 _record_key_err(_groq_key_health, fp, 200, f"LLM JSON lệch ({model_name})")
                 continue
@@ -3191,6 +3213,7 @@ async def _groq_llm_translate(
         except Exception as e:
             with _pool_lock:
                 _groq_pair_cooldown[(fp, model_name)] = time.time() + 45.0
+                _groq_model_last_err[model_name] = f"{type(e).__name__}"
                 _ai_stats["groq_rotations"] += 1
             _record_key_err(_groq_key_health, fp, None, f"LLM lỗi: {type(e).__name__}")
             log.warning("Groq LLM %s · %s lỗi (%s) → thử khoá/mô hình kế tiếp", _key_tag(key_idx, key), model_name, e)

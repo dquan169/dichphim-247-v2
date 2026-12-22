@@ -1527,17 +1527,29 @@ class Job:
 
         seg["stage"] = "tts+sep"
         t_tts0 = time.time()
+        t_tts_only = 0.0
+        t_sep_only = 0.0
         spans = [(l["start"], l["end"]) for l in lines]
         n_voice = max(1, int(round((n / SR) * VSR)))
-        tts_task = self._render_voice_track(lines, dur, n_voice, opts_snap)
+
+        async def _run_tts():
+            nonlocal t_tts_only
+            t0_t = time.time()
+            res_t = await self._render_voice_track(lines, dur, n_voice, opts_snap)
+            t_tts_only = time.time() - t0_t
+            return res_t
 
         async def _run_sep():
+            nonlocal t_sep_only
+            t0_s = time.time()
             async with media.get_cpu_sem():
-                return await asyncio.to_thread(separation.separate_dialogue, audio, spans)
+                res_s = await asyncio.to_thread(separation.separate_dialogue, audio, spans)
+            t_sep_only = time.time() - t0_s
+            return res_s
 
         if opts_snap.audio_mode == "separate":
-            # Mặc định: chỉ tách riêng giọng nói gốc (Demucs hoặc STFT vector hoá siêu tốc) sang orig_speech, giữ nguyên 100% âm thanh nền & nhạc hát
-            (voice, ok_flags, has_voice), (bg, orig_speech) = await asyncio.gather(tts_task, _run_sep())
+            # Mặc định: chỉ tách riêng giọng nói gốc sang orig_speech, giữ nguyên 100% âm thanh nền & nhạc hát
+            (voice, ok_flags, has_voice), (bg, orig_speech) = await asyncio.gather(_run_tts(), _run_sep())
             bg = bg[:n] if len(bg) >= n else np.pad(bg, ((0, n - len(bg)), (0, 0)))
             orig_speech = orig_speech[:n] if len(orig_speech) >= n else np.pad(orig_speech, ((0, n - len(orig_speech)), (0, 0)))
             for k, ok in enumerate(ok_flags):
@@ -1548,7 +1560,8 @@ class Job:
                         bg[a:b] = audio[a:b]
                         orig_speech[a:b] = 0.0
         else:
-            voice, ok_flags, has_voice = await tts_task
+            voice, ok_flags, has_voice = await _run_tts()
+            t0_s = time.time()
             ok_spans = [
                 (lines[k]["start"], lines[k]["end"])
                 for k, ok in enumerate(ok_flags)
@@ -1563,6 +1576,7 @@ class Job:
             else:
                 bg = audio.copy()
                 orig_speech = np.zeros_like(audio)
+            t_sep_only = time.time() - t0_s
         t_tts = time.time() - t_tts0
 
         # Giải phóng mảng audio gốc (~4.5MB) ngay trước khi ghép luồng & nén MP3
@@ -1604,7 +1618,7 @@ class Job:
         del voice
         t_mux = time.time() - t_mux0
         seg["stage"] = "done"
-        seg["timings"] = f"đọc {t_ext:.1f}s · AI {t_ai:.1f}s · TTS+tách {t_tts:.1f}s · ghép {t_mux:.1f}s · {res.get('engine_detail') or res.get('engine') or ''}"
+        seg["timings"] = f"đọc {t_ext:.1f}s · AI {t_ai:.1f}s · TTS {t_tts_only:.1f}s · tách {t_sep_only:.1f}s · ghép {t_mux:.1f}s · {res.get('engine_detail') or res.get('engine') or ''}"
         return len(lines)
 
     # ---------- trạng thái cho frontend ----------

@@ -42,8 +42,21 @@ _tb = os.getenv("GEMINI_THINKING_BUDGET")
 GEMINI_THINKING_BUDGET = int(_tb) if _tb not in (None, "") else None
 
 # Groq – dự phòng AI đám mây tự động khi toàn bộ key Gemini chạm giới hạn (0 MB RAM cục bộ!)
+# Lưu ý: Groq đã đóng llama-3.3-70b-versatile, llama-3.1-8b-instant, qwen/qwen3-32b và llama-4-scout trên bậc Free/Dev từ tháng 7–8/2026!
+_RETIRED_GROQ_LLM_MODELS = frozenset({
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "qwen/qwen3-32b",
+    "qwen/qwen3.6-27b",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+})
 DEFAULT_GROQ_WHISPER_MODEL = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo")
-DEFAULT_GROQ_LLM_MODEL = os.getenv("GROQ_LLM_MODEL", "llama-3.3-70b-versatile")
+_raw_env_groq_llm = (os.getenv("GROQ_LLM_MODEL") or "").strip()
+_lock_env_groq_llm = (os.getenv("GROQ_LLM_MODEL_LOCK") or "").strip() == "1"
+if not _raw_env_groq_llm or (not _lock_env_groq_llm and _raw_env_groq_llm.lower() in _RETIRED_GROQ_LLM_MODELS):
+    DEFAULT_GROQ_LLM_MODEL = "qwen/qwen3.8-27b"
+else:
+    DEFAULT_GROQ_LLM_MODEL = _raw_env_groq_llm
 
 # Xử lý (tối ưu nghiêm ngặt cho Render Free 512MB RAM / 0.1 vCPU để tuyệt đối không bao giờ OOM khởi động lại)
 _IS_RENDER = bool(os.getenv("RENDER"))
@@ -501,7 +514,10 @@ def get_groq_whisper_model() -> str:
 
 
 def get_groq_llm_model() -> str:
-    return (_load_runtime().get("groq_llm_model") or DEFAULT_GROQ_LLM_MODEL).strip() or DEFAULT_GROQ_LLM_MODEL
+    val = (_load_runtime().get("groq_llm_model") or DEFAULT_GROQ_LLM_MODEL).strip() or DEFAULT_GROQ_LLM_MODEL
+    if not _lock_env_groq_llm and val.lower() in _RETIRED_GROQ_LLM_MODELS:
+        return DEFAULT_GROQ_LLM_MODEL
+    return val
 
 
 DEFAULT_BYTEPLUS_TTS_URL = "https://voice.ap-southeast-1.bytepluses.com/api/v3/tts/unidirectional"
