@@ -118,6 +118,9 @@ _whisper_spec_cached: bool | None = None
 _MT_CLIENT: httpx.AsyncClient | None = None
 
 GEMINI_MODEL_CHAIN = [
+    "gemini-4-neon",
+    "gemini-helium",
+    "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "gemini-3.5-flash",
@@ -126,18 +129,19 @@ GEMINI_MODEL_CHAIN = [
     "gemini-3.8-flash",
     "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-4-hydrogen",
 ]
 
 # Danh sách mô hình hoạt động chính thức trên Vertex AI Express Mode (khoá đầu AQ.)
 VERTEX_EXPRESS_MODEL_CHAIN = [
+    "gemini-4-neon",
+    "gemini-helium",
+    "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "gemini-3-flash-preview",
     "gemini-3.5-flash",
     "gemini-3.8-flash",
     "gemini-3.7-flash",
-    "gemini-4-hydrogen",
     "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
 ]
@@ -350,7 +354,14 @@ def _gemini_gen_config(
         cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=budget)
     elif "2.5-flash" in m and "lite" not in m:
         cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+    elif "helium" in m:
+        # Gemini Helium mặc định thinking_level=HIGH, hỗ trợ MINIMAL (độ trễ siêu thấp cho dịch/thuyết minh trực tiếp)
+        try:
+            cfg["thinking_config"] = types.ThinkingConfig(thinking_level="MINIMAL")
+        except Exception:
+            cfg["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
     elif any(k in m for k in ("3.8-flash", "3.7-flash", "gemini-4")):
+        # Gemini 4 Neon / Hydrogen mặc định HIGH và từ chối MINIMAL → dùng LOW là mức nhanh nhất hợp lệ
         cfg["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
     # Lưu ý: gemini-3.5-flash-lite / 3.1-flash-lite / 3.5-flash đã mặc định mức suy luận nhanh nhất (MINIMAL) nên không cần ép thinking_level tránh 400!
     return types.GenerateContentConfig(**cfg)
@@ -899,8 +910,8 @@ async def verify_ai_keys() -> dict:
                 # Thử Vertex Express Mode (countTokens) trước; nếu dự án chưa bật Agent Platform (403 không phải revoked/invalid)
                 # thì tự động kiểm tra luôn Google AI Studio (vì Google AI Studio 2026 cũng cấp khoá đầu AQ.)!
                 for probe_model in (
-                    "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash",
-                    "gemini-3-flash-preview", "gemini-3.8-flash", "gemini-2.5-flash-lite",
+                    "gemini-helium", "gemini-4-neon", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
+                    "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.8-flash", "gemini-2.5-flash-lite",
                 ):
                     r = await hc.post(
                         f"https://aiplatform.googleapis.com/v1/publishers/google/models/{probe_model}:countTokens",
@@ -932,7 +943,7 @@ async def verify_ai_keys() -> dict:
                 if is_aq and r.status_code in (400, 401, 403):
                     low_b = (r.text or "").lower()
                     if not any(h in low_b for h in ("revoked", "expired", "leaked", "suspended")):
-                        for probe_model in ("gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.8-flash", "gemini-2.5-flash-lite"):
+                        for probe_model in ("gemini-helium", "gemini-4-neon", "gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.8-flash", "gemini-2.5-flash-lite"):
                             r_v = await hc.post(
                                 f"https://aiplatform.googleapis.com/v1/publishers/google/models/{probe_model}:countTokens",
                                 headers={"x-goog-api-key": entry["key"], "Content-Type": "application/json"},
@@ -1205,6 +1216,14 @@ _GEMINI_KEY_ERR_HINTS = (
     "api_key_service_blocked", "api_key", "leaked", "suspended",
     "billing", "unregistered", "user location is not supported",
 )
+# Khi gọi mô hình chỉ dành cho bậc trả phí (vd: gemini-4-neon, gemini-4-carbon) bằng khoá Free Tier:
+# TUYỆT ĐỐI không khoá nhầm cả khoá (khoá đó vẫn chạy mượt gemini-helium / gemini-4-hydrogen / 3.5-flash-lite!)
+_GEMINI_PAID_TIER_MODEL_HINTS = (
+    "free tier", "paid tier", "not available on the free", "only available on the paid",
+    "requires billing", "enable billing", "billing account", "billing is not enabled",
+    "limit: 0", "limit:0", "free_tier", "upgrade to paid", "not available in the free",
+)
+_GEMINI_PAID_ONLY_MODELS = ("gemini-4-neon", "gemini-4-carbon")
 _GEMINI_MODEL_ERR_HINTS = (
     "not found", "deprecated", "retired", "unknown model", "invalid model",
     "does not exist", "no longer available",
@@ -1321,7 +1340,7 @@ async def _gemini_generate_with_surface_retry(
         raise
 
 
-def _handle_gemini_client_error(e: errors.ClientError, key_idx: int, key: str, fp: str, model_name: str) -> None:
+def _handle_gemini_client_error(e: errors.ClientError, key_idx: int, key: str, fp: str, model_name: str) -> str:
     """Cập nhật cooldown thông minh theo từng khoá hoặc cặp (key, model) mà KHÔNG làm hỏng model hay khoá khoẻ khác."""
     now = time.time()
     err_txt = str(e)
@@ -1329,6 +1348,24 @@ def _handle_gemini_client_error(e: errors.ClientError, key_idx: int, key: str, f
     backend = _gemini_backend_for_key(key)
     low = err_txt.lower()
     short_err = _scrub_secret_text(err_txt) or f"HTTP {e.code}"
+
+    # Ưu tiên kiểm tra lỗi giới hạn bậc Free/Paid trên mô hình trả phí (vd: gemini-4-neon trên khoá Free Tier)
+    # để chuyển mượt sang gemini-helium mà KHÔNG khoá nhầm khoá đang khoẻ!
+    is_paid_only_model = any(pm in (model_name or "").lower() for pm in _GEMINI_PAID_ONLY_MODELS)
+    is_paid_tier_reject = e.code in (400, 403, 429) and (
+        any(h in low for h in _GEMINI_PAID_TIER_MODEL_HINTS)
+        or (is_paid_only_model and e.code == 403 and "billing" in low)
+    )
+    if is_paid_tier_reject:
+        with _pool_lock:
+            _gemini_pair_cooldown[(fp, model_name)] = now + 3600.0
+            _ai_stats["gemini_rotations"] += 1
+        _record_key_err(_gemini_key_health, fp, e.code, f"{model_name} cần bậc trả phí → chuyển gemini-helium")
+        log.info(
+            "Khoá Gemini %s [%s] là bậc miễn phí nên không mở %s (%s) → chuyển mượt sang gemini-helium",
+            tag, backend, model_name, e.code,
+        )
+        return "tier_skip"
 
     is_explicit_key_err = any(h in low for h in _GEMINI_KEY_ERR_HINTS)
     is_model_access_403 = (
@@ -1342,7 +1379,7 @@ def _handle_gemini_client_error(e: errors.ClientError, key_idx: int, key: str, f
             _ai_stats["gemini_rotations"] += 1
         _record_key_err(_gemini_key_health, fp, e.code, f"Model {model_name} [{backend}] {e.code}")
         log.warning("Mô hình %s không khả dụng trên %s (%s) → chuyển mô hình kế tiếp", model_name, backend, e.code)
-        return
+        return "model_dead"
 
     if e.code == 401 or (e.code == 403 and is_explicit_key_err) or (e.code == 400 and is_explicit_key_err):
         is_perm = e.code == 401 or any(h in low for h in ("invalid", "expired", "leaked", "suspended", "billing", "location", "unregistered"))
@@ -1352,7 +1389,7 @@ def _handle_gemini_client_error(e: errors.ClientError, key_idx: int, key: str, f
             _ai_stats["gemini_rotations"] += 1
         _record_key_err(_gemini_key_health, fp, e.code, f"HTTP {e.code} [{backend}]: {short_err[:95]}", invalid=is_perm)
         log.warning("Khoá Gemini %s [%s] không hợp lệ / bị từ chối (%s) → cô lập khoá này & xoay sang khoá kế tiếp", tag, backend, e.code)
-        return
+        return "key_err"
 
     if e.code == 403:
         # Nếu đã thử cả Vertex lẫn AI Studio đều 403, hoặc lỗi API chưa bật / project bị chặn → nghỉ ở cấp khoá (300s) để không lặp vô ích qua 9 model!
@@ -1370,7 +1407,7 @@ def _handle_gemini_client_error(e: errors.ClientError, key_idx: int, key: str, f
             "Gemini %s · %s [%s] trả 403 (%s) → tạm nghỉ 300s & thử khoá/động cơ kế tiếp",
             tag, model_name, backend, "key" if key_level_403 else "pair",
         )
-        return
+        return "key_err" if key_level_403 else "pair_err"
 
     if e.code == 429:
         is_daily = _is_daily_quota_error(err_txt)
@@ -1380,13 +1417,14 @@ def _handle_gemini_client_error(e: errors.ClientError, key_idx: int, key: str, f
             _ai_stats["gemini_rotations"] += 1
         _record_key_err(_gemini_key_health, fp, 429, f"429 {'RPD ngày' if is_daily else f'RPM ({int(cool)}s)'}")
         log.warning("Gemini %s · %s chạm giới hạn 429 (nghỉ %.0fs) → tự xoay vòng key/model kế tiếp", tag, model_name, cool)
-        return
+        return "rate_limit"
 
     with _pool_lock:
         _gemini_pair_cooldown[(fp, model_name)] = now + 30.0
         _ai_stats["gemini_rotations"] += 1
     _record_key_err(_gemini_key_health, fp, e.code, f"HTTP {e.code} [{backend}]: {short_err[:85]}")
     log.warning("Gemini %s · %s lỗi %s → thử key/model kế tiếp", tag, model_name, e.code)
+    return "pair_err"
 
 
 async def _gemini_transcribe_translate(
@@ -1422,10 +1460,13 @@ async def _gemini_transcribe_translate(
 
     last = None
     tried = 0
+    tier_skipped_models: dict[str, int] = {}
     for key_idx, key, fp, model_name in candidates:
         now = time.time()
         if tried >= max_attempts or (tried > 0 and now >= deadline):
             break
+        if tier_skipped_models.get(model_name, 0) >= 2:
+            continue
         backend = _gemini_backend_for_key(key)
         # Bỏ qua nếu một luồng song song khác vừa đưa cặp/key/model này vào cooldown
         if now < _gemini_key_cooldown.get(fp, 0.0) or now < _gemini_model_dead.get((backend, model_name), 0.0) or now < _gemini_pair_cooldown.get((fp, model_name), 0.0):
@@ -1516,7 +1557,9 @@ async def _gemini_transcribe_translate(
             return data
         except errors.ClientError as e:
             last = e
-            _handle_gemini_client_error(e, key_idx, key, fp, model_name)
+            reason = _handle_gemini_client_error(e, key_idx, key, fp, model_name)
+            if reason == "tier_skip":
+                tier_skipped_models[model_name] = tier_skipped_models.get(model_name, 0) + 1
             continue
         except (errors.ServerError, asyncio.TimeoutError, json.JSONDecodeError, GeminiError, Exception) as e:
             last = e
@@ -1676,10 +1719,13 @@ Context (keep character pronouns, names, and dramatic tone consistent):
     deadline = time.time() + 58.0
     last = None
     tried = 0
+    tier_skipped_models: dict[str, int] = {}
     for key_idx, key, fp, model_name in candidates:
         now = time.time()
         if tried >= max_attempts or (tried > 0 and now >= deadline):
             break
+        if tier_skipped_models.get(model_name, 0) >= 2:
+            continue
         backend = _gemini_backend_for_key(key)
         if now < _gemini_key_cooldown.get(fp, 0.0) or now < _gemini_model_dead.get((backend, model_name), 0.0) or now < _gemini_pair_cooldown.get((fp, model_name), 0.0):
             continue
@@ -1786,7 +1832,9 @@ Context (keep character pronouns, names, and dramatic tone consistent):
             }
         except errors.ClientError as e:
             last = e
-            _handle_gemini_client_error(e, key_idx, key, fp, model_name)
+            reason = _handle_gemini_client_error(e, key_idx, key, fp, model_name)
+            if reason == "tier_skip":
+                tier_skipped_models[model_name] = tier_skipped_models.get(model_name, 0) + 1
             continue
         except (errors.ServerError, asyncio.TimeoutError, json.JSONDecodeError, GeminiError, Exception) as e:
             last = e
