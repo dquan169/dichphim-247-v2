@@ -508,9 +508,11 @@ def _prepare_mono_for_ai(pcm: np.ndarray) -> np.ndarray:
     else:
         mono = np.asarray(pcm, dtype=np.float32).reshape(-1)
     peak = float(np.abs(mono).max()) if len(mono) else 0.0
-    if 0.0015 <= peak < 0.35:
-        gain = min(14.0, 0.65 / peak)
-        mono = np.clip(mono * gain, -0.98, 0.98).astype(np.float32, copy=False)
+    rms = float(np.sqrt(np.mean(mono * mono))) if len(mono) else 0.0
+    # Chỉ khuếch đại nhẹ khi có tín hiệu thoại thật (peak >= 0.010 & rms >= 0.0045) để KHÔNG kích tiếng sôi/phòng im lặng lên 14x gây ảo giác AI!
+    if 0.010 <= peak < 0.35 and rms >= 0.0045:
+        gain = min(11.0, 0.50 / peak)
+        mono = np.clip(mono * gain, -0.96, 0.96).astype(np.float32, copy=False)
     return mono
 
 

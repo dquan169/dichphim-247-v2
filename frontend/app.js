@@ -449,7 +449,7 @@
     {
       title: "Ngõ Vạn Gia · Tập 1: Một Sợi Mì, Ba Trăm Dặm (Bilibili)",
       url: "https://www.bilibili.com/video/BV1XDUJzSEvg",
-      thumbnail: "./assets/samples/bili-vangia.webp?v=2027be",
+      thumbnail: "./assets/samples/bili-vangia.webp?v=2027bf",
       extractor: "Bilibili",
       voice: "auto", ai_voice: "ai_review",
       note: "Hoạt hình Trung siêu cuốn — thử chế độ Nam & Nữ tự phân vai!",
@@ -457,7 +457,7 @@
     {
       title: "Điệp Viên 327: Nhiệm Vụ Tiệm Cắt Tóc (YouTube)",
       url: "https://www.youtube.com/watch?v=mN0zPOpADL4",
-      thumbnail: "./assets/samples/yt-agent327.webp?v=2027be",
+      thumbnail: "./assets/samples/yt-agent327.webp?v=2027bf",
       extractor: "YouTube",
       voice: "auto", ai_voice: "ai_review",
       note: "Phim hành động hài 3D cực mượt — dịch phim ảnh siêu tự nhiên!",
@@ -465,7 +465,7 @@
     {
       title: "Review Phim: Ngày Kinh Hoàng · The Day After Tomorrow (Douyin)",
       url: "https://www.douyin.com/video/7457561378014989577",
-      thumbnail: "./assets/samples/dy-dayafter.webp?v=2027be",
+      thumbnail: "./assets/samples/dy-dayafter.webp?v=2027bf",
       extractor: "Douyin",
       voice: "ai", ai_voice: "ai_review",
       note: "Thử ngay giọng CapCut Review Phim Hot chuẩn điện ảnh!",
@@ -473,7 +473,7 @@
     {
       title: "Kiểu Tóc Phim Thần Tượng 2000 Biến Đâu Mất Rồi? (Bilibili)",
       url: "https://www.bilibili.com/video/BV1hFUszFEfo",
-      thumbnail: "./assets/samples/bili-phim2000.webp?v=2027be",
+      thumbnail: "./assets/samples/bili-phim2000.webp?v=2027bf",
       extractor: "Bilibili",
       voice: "female", ai_voice: "capcut_sweet",
       note: "Bình luận phim siêu thú vị — hợp giọng Nữ Hoài My truyền cảm!",
@@ -481,7 +481,7 @@
     {
       title: "Sprite Fright · Hoạt Hình Kinh Dị Hài 80s (YouTube)",
       url: "https://www.youtube.com/watch?v=_cMxraX_5RE",
-      thumbnail: "./assets/samples/yt-sprite.webp?v=2027be",
+      thumbnail: "./assets/samples/yt-sprite.webp?v=2027bf",
       extractor: "YouTube",
       voice: "auto", ai_voice: "ai_review",
       note: "Thoại tiếng Anh dồn dập — thuyết minh khớp khẩu hình từng nhân vật!",
@@ -489,7 +489,7 @@
     {
       title: "Review Phim Sci-Fi: Con Đường Tử Thần Vũ Trụ (Douyin)",
       url: "https://www.douyin.com/video/7531345827143470378",
-      thumbnail: "./assets/samples/dy-space.webp?v=2027be",
+      thumbnail: "./assets/samples/dy-space.webp?v=2027bf",
       extractor: "Douyin",
       voice: "ai", ai_voice: "ai_review",
       note: "Khoa học viễn tưởng gay cấn — nghe giọng review cực đã tai!",
@@ -3747,7 +3747,7 @@
       return api(item.thumb_path);
     }
     const raw = (item && (item.thumbnail || item.fallback_thumb)) || "";
-    if (raw.startsWith("./assets/")) return raw.includes("?") ? raw : `${raw}?v=2027be`;
+    if (raw.startsWith("./assets/")) return raw.includes("?") ? raw : `${raw}?v=2027bf`;
     return normalizeThumbUrl(raw);
   }
 
@@ -3759,7 +3759,7 @@
       if (!it || !it.url) continue;
       const thumbUrl = resolveSampleThumbUrl(it);
       const fallbackRaw = it.fallback_thumb || "./assets/samples/bili-vangia.webp";
-      const fallbackUrl = fallbackRaw.includes("?") ? fallbackRaw : `${fallbackRaw}?v=2027be`;
+      const fallbackUrl = fallbackRaw.includes("?") ? fallbackRaw : `${fallbackRaw}?v=2027bf`;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "sample-card";

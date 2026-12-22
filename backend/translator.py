@@ -121,14 +121,14 @@ GEMINI_MODEL_CHAIN = [
     "gemini-helium",
     "gemini-4-neon",
     "gemini-4-hydrogen",
+    "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-3.5-flash",
     "gemini-3-flash-preview",
     "gemini-3.7-flash",
     "gemini-3.8-flash",
-    "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
 ]
 
 # Danh sách mô hình hoạt động chính thức trên Vertex AI Express Mode (khoá đầu AQ.)
@@ -136,14 +136,14 @@ VERTEX_EXPRESS_MODEL_CHAIN = [
     "gemini-helium",
     "gemini-4-neon",
     "gemini-4-hydrogen",
+    "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "gemini-3-flash-preview",
-    "gemini-3.5-flash",
     "gemini-3.8-flash",
     "gemini-3.7-flash",
-    "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
 ]
 
 GROQ_WHISPER_MODEL_CHAIN = [
@@ -354,20 +354,23 @@ def _gemini_gen_config(
     elif "2.5-flash" in m and "lite" not in m:
         cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
     elif "helium" in m:
-        # Gemini Helium mặc định thinking_level=HIGH, hỗ trợ MINIMAL (độ trễ siêu thấp cho dịch/thuyết minh trực tiếp)
-        try:
-            cfg["thinking_config"] = types.ThinkingConfig(thinking_level="MINIMAL")
-        except Exception:
-            cfg["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
+        # Gemini Helium dùng thinking_level="LOW" để nghe-chép thoại & dịch sát nghĩa chuẩn xác
+        # (MINIMAL chỉ phù hợp tra cứu 1 sự kiện đơn giản và dễ làm giảm độ chính xác âm thanh đa phương thức)
+        cfg["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
     elif any(k in m for k in ("3.8-flash", "3.7-flash", "gemini-4")):
         # Gemini 4 Neon / Hydrogen mặc định HIGH và từ chối MINIMAL → dùng LOW là mức nhanh nhất hợp lệ
         cfg["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
-    # Lưu ý: gemini-3.5-flash-lite / 3.1-flash-lite / 3.5-flash đã mặc định mức suy luận nhanh nhất (MINIMAL) nên không cần ép thinking_level tránh 400!
+    # Lưu ý: gemini-3.5-flash-lite / 3.1-flash-lite / 3.5-flash đã mặc định mức suy luận nhanh nhất nên không cần ép thinking_level tránh 400!
     return types.GenerateContentConfig(**cfg)
 
 _HALLUCINATION_RE_STRS = (
-    "amara.org", "subtitles by", "优优独播剧场", "字幕由", "字幕提供",
-    "thank you for watching", "thanks for watching", "请不吝点赞", "订阅我的频道",
+    "amara.org", "subtitles by", "captioned by", "translated by", "transcribed by",
+    "优优独播剧场", "字幕由", "字幕提供", "字幕组", "字幕制作", "索兰娅",
+    "明镜与点点", "明镜", "点点栏目", "请不吝点赞", "订阅我的频道", "订阅转发",
+    "转发打赏", "打赏支持", "感谢观看", "感谢收看", "谢谢观看", "谢谢收看", "谢谢大家收看",
+    "thank you for watching", "thanks for watching", "please subscribe", "like and subscribe",
+    "mbc 뉴스", "시청해주셔서 감사합니다", "구독과 좋아요",
+    "ご視聴ありがとうございました", "チャンネル登録",
 )
 
 _HIST_MARKERS = (
@@ -1201,15 +1204,17 @@ def _prompt(
     tgt = LANG_NAMES.get(target, target)
     ctx = "\n".join(f"- {c['text']} => {c['tr']}" for c in context[-8:]) or "(none)"
     cinema_rules = _build_cinema_rules(target, trans_style, title=title, context=context)
-    return f"""You are a theatrical cinema dubbing director & lip-sync subtitle translator. Audio clip: {duration:.2f}s{f' from "{title}"' if title else ''} (may start/end mid-sentence).
-Rules:
-1. Detect the ACTUAL spoken language accurately (Vietnamese name in "language", e.g. Tiếng Trung, Tiếng Anh, Tiếng Nhật, Tiếng Hàn).
-2. Transcribe EVERY real spoken dialogue, narration, voiceover, shout, whisper, or clear exclamation ("is_singing": false)—even when loud background music, OST, or action sound effects play underneath!
-3. ONLY mark "is_singing": true (or omit) when a vocalist is genuinely SINGING melodic song lyrics/chorus/humming. NEVER skip spoken dialogue over music, and NEVER emit punctuation-only or silence-filler lines ("...", "…", ".", "-"). If there are no clear spoken words in the clip, return segments: [].
-4. Timestamps [start, end] as numbers in seconds within [0, {duration:.2f}], accurate to 0.05s (mouth open → close), non-overlapping, chronological. Split pauses >0.35s into 1.0–3.8s clauses (<=12 words).
-5. Always fill BOTH "text" (exact verbatim words spoken) and a 100% faithful, natural, cinematic, lip-synced {tgt} "translation" matching [start, end]—preserve exact meaning first, never invent lines or output bare "..." / ".".{cinema_rules}
-6. Set speaker gender (male/female/unknown) and expressive tone (normal/calm/excited/angry/sad/whisper/narrator).
-Context (keep character pronouns, names, and dramatic tone consistent):
+    return f"""You are a precise audio transcriber and theatrical cinema subtitle/dubbing translator.
+Audio clip length: {duration:.2f}s{f' (reference title only: "{title}" — NEVER invent dialogue from the title!)' if title else ''} (clip may start/end mid-sentence).
+CRITICAL ANTI-HALLUCINATION & ACCURACY RULES:
+1. LISTEN ONLY TO ACTUAL SPOKEN HUMAN WORDS IN THE AUDIO. NEVER guess, fabricate, or hallucinate dialogue from background music, horror/action sound effects, footsteps, breathing, ambient noise, silence, context, or the video title! If there are no clearly audible spoken words in the clip, return {{"language": "", "segments": []}}.
+2. Detect the ACTUAL spoken language from the voice in the audio (Vietnamese name in "language", e.g. Tiếng Trung, Tiếng Anh, Tiếng Nhật, Tiếng Hàn).
+3. Transcribe every clearly spoken dialogue/narration ("is_singing": false). Mark "is_singing": true ONLY for genuine melodic singing/song lyrics/chorus. NEVER output punctuation-only lines ("...", "…", ".").
+4. Timestamps [start, end] as numbers in seconds within [0, {duration:.2f}], accurate to 0.05s, non-overlapping, chronological. Split pauses >0.35s into 1.0–3.8s clauses.
+5. STEP A: Write the EXACT verbatim spoken words in the original language into "text". STEP B: Translate ONLY the exact meaning of "text" faithfully and naturally into {tgt} in "translation" (100% faithful to every fact, subject, verb, name, and intent—never invent unrelated meaning).{cinema_rules}
+6. Set speaker gender (male/female/unknown) and tone (normal/calm/excited/angry/sad/whisper/narrator).
+7. Return valid JSON: {{"language": "...", "segments": [{{"start": 0.0, "end": 1.5, "gender": "unknown", "tone": "normal", "is_singing": false, "text": "...", "translation": "..."}}]}}.
+Recent dialogue context (for pronoun/character consistency ONLY—never copy or invent lines from it):
 {ctx}"""
 
 
@@ -1746,15 +1751,16 @@ async def transcribe_translate_youtube_chunk(
     tgt = LANG_NAMES.get(target, target)
     ctx = "\n".join(f"- {c['text']} => {c['tr']}" for c in context[-8:]) or "(none)"
     cinema_rules = _build_cinema_rules(target, style, title=title, context=context)
-    prompt = f"""You are a theatrical cinema dubbing director & lip-sync subtitle translator for this {dur:.1f}s YouTube clip ({start_s:.1f}s–{end_s:.1f}s{f' of "{title}"' if title else ''}).
-Rules:
-1. Detect the ACTUAL spoken language accurately (Vietnamese name in "language", e.g. Tiếng Trung, Tiếng Anh, Tiếng Nhật, Tiếng Hàn).
-2. Transcribe EVERY real spoken dialogue, narration, voiceover, shout, whisper, or clear exclamation ("is_singing": false)—even when loud background music, OST, or sound effects play underneath!
-3. ONLY mark "is_singing": true (or omit) when a vocalist is genuinely SINGING melodic song lyrics/chorus/humming. NEVER skip spoken dialogue over music, and NEVER emit punctuation-only or silence-filler lines ("...", "…", ".", "-"). If there are no clear spoken words, return segments: [].
-4. Timestamps [start, end] as numbers in seconds RELATIVE to clip start (0.0 to {dur:.1f}), accurate to 0.05s (mouth open → close), non-overlapping, chronological. Split pauses >0.35s into 1.0–4.0s clauses.
-5. Always fill BOTH "text" (exact verbatim words spoken) and a 100% faithful, natural, cinematic, lip-synced {tgt} "translation" matching [start, end]—preserve exact meaning first, never invent lines or output bare "..." / ".".{cinema_rules}
-6. Set speaker gender (male/female/unknown) and expressive tone (normal/calm/excited/angry/sad/whisper/narrator).
-Context (keep character pronouns, names, and dramatic tone consistent):
+    prompt = f"""You are a precise audio transcriber and theatrical cinema subtitle/dubbing translator for this {dur:.1f}s YouTube clip ({start_s:.1f}s–{end_s:.1f}s{f', reference title only: "{title}" — NEVER invent dialogue from the title!' if title else ''}).
+CRITICAL ANTI-HALLUCINATION & ACCURACY RULES:
+1. LISTEN ONLY TO ACTUAL SPOKEN HUMAN WORDS IN THE AUDIO. NEVER guess, fabricate, or hallucinate dialogue from background music, sound effects, ambient noise, silence, context, or the video title! If there are no clearly audible spoken words, return {{"language": "", "segments": []}}.
+2. Detect the ACTUAL spoken language from the voice in the audio (Vietnamese name in "language", e.g. Tiếng Trung, Tiếng Anh, Tiếng Nhật, Tiếng Hàn).
+3. Transcribe every clearly spoken dialogue/narration ("is_singing": false). Mark "is_singing": true ONLY for genuine melodic singing/song lyrics/chorus. NEVER output punctuation-only lines ("...", "…", ".").
+4. Timestamps [start, end] as numbers in seconds RELATIVE to clip start (0.0 to {dur:.1f}), accurate to 0.05s, non-overlapping, chronological. Split pauses >0.35s into 1.0–4.0s clauses.
+5. STEP A: Write the EXACT verbatim spoken words in the original language into "text". STEP B: Translate ONLY the exact meaning of "text" faithfully and naturally into {tgt} in "translation" (100% faithful to every fact, subject, verb, name, and intent—never invent unrelated meaning).{cinema_rules}
+6. Set speaker gender (male/female/unknown) and tone (normal/calm/excited/angry/sad/whisper/narrator).
+7. Return valid JSON: {{"language": "...", "segments": [{{"start": 0.0, "end": 1.5, "gender": "unknown", "tone": "normal", "is_singing": false, "text": "...", "translation": "..."}}]}}.
+Recent dialogue context (for pronoun/character consistency ONLY—never copy or invent lines from it):
 {ctx}"""
 
     part = types.Part(
@@ -2094,12 +2100,14 @@ def _is_hallucination(text: str, rms: float, no_speech_prob: float) -> bool:
         return True
     if _is_pure_non_speech_label(t, t):
         return True
+    # Các câu ảo giác kinh điển của Whisper ("请不吝点赞", "字幕由...", "明镜与点点", "thank you for watching"...)
+    # thường xuất hiện ngay cả trên nền nhạc lớn (rms cao) → lọc bỏ ở MỌI mức âm lượng!
+    if any(h in t for h in _HALLUCINATION_RE_STRS):
+        return True
     t_norm = re.sub(r"^[\s.,!?;:…\"'—\-]+|[\s.,!?;:…\"'—\-]+$", "", t)
-    if t_norm in _WHISPER_SHORT_PHANTOMS and (no_speech_prob >= 0.38 or rms < 0.024):
+    if t_norm in _WHISPER_SHORT_PHANTOMS and (no_speech_prob >= 0.35 or rms < 0.028):
         return True
-    if rms < 0.008 and no_speech_prob > 0.90:
-        return True
-    if (rms < 0.025 or no_speech_prob >= 0.55) and any(h in t for h in _HALLUCINATION_RE_STRS):
+    if rms < 0.008 and no_speech_prob > 0.85:
         return True
     return False
 
@@ -2689,7 +2697,11 @@ def _extract_json_object(raw_text: str) -> dict:
         s = re.sub(r"^```(?:json)?\s*|\s*```$", "", s, flags=re.S | re.IGNORECASE).strip()
     try:
         parsed = json.loads(s)
-        return parsed if isinstance(parsed, dict) else {}
+        if isinstance(parsed, dict):
+            return parsed
+        if isinstance(parsed, list) and all(isinstance(x, dict) for x in parsed):
+            return {"items": parsed}
+        return {}
     except Exception:
         m = re.search(r"\{.*\}", s, flags=re.S)
         if m:
@@ -2698,8 +2710,16 @@ def _extract_json_object(raw_text: str) -> dict:
                 return parsed if isinstance(parsed, dict) else {}
             except Exception:
                 pass
+        m_arr = re.search(r"\[.*\]", s, flags=re.S)
+        if m_arr:
+            try:
+                parsed = json.loads(m_arr.group(0))
+                if isinstance(parsed, list) and all(isinstance(x, dict) for x in parsed):
+                    return {"items": parsed}
+            except Exception:
+                pass
     # Cứu dữ liệu khi JSON bị cắt ngang cuối chuỗi (MAX_TOKENS / ngắt luồng): trích xuất toàn bộ object hoàn chỉnh trong "segments" hoặc "items"
-    for arr_key in ("segments", "items"):
+    for arr_key in ("segments", "items", "translations", "lines"):
         km = re.search(rf'"{arr_key}"\s*:\s*\[', s)
         if not km:
             continue
@@ -2734,34 +2754,35 @@ def _extract_json_object(raw_text: str) -> dict:
 
 
 def _infer_whisper_language_hint(title: str | None, context: list[dict] | None) -> str | None:
-    """Suy luận mã ngôn ngữ chắc chắn (zh/ja/ko/th/ru) từ thoại trước đó hoặc tiêu đề gốc
-    để Groq Whisper không bao giờ nhận nhầm phim Trung/Nhật/Hàn thành tiếng Anh trên cảnh ồn/nhạc nền.
+    """Chỉ suy luận ngôn ngữ (zh/ja/ko/th/ru) từ lời thoại THỰC TẾ đã xác nhận ở các đoạn trước (`context`).
+    TUYỆT ĐỐI KHÔNG suy luận từ tiêu đề video (`title`) — vì rất nhiều phim Âu Mỹ / Hàn / Nhật trên Bilibili
+    có tiêu đề tiếng Trung nhưng diễn viên nói tiếng Anh/Hàn/Nhật; ép language='zh' từ tiêu đề sẽ khiến Whisper
+    ép âm tiếng nước ngoài thành chữ Hán vô nghĩa hoặc bịa thoại Trung trên cảnh im lặng!
     """
-    def _detect_script(sample: str) -> str | None:
-        if not sample:
-            return None
-        kana = len(re.findall(r"[\u3040-\u30ff]", sample))
-        if kana >= 2:
-            return "ja"
-        hangul = len(re.findall(r"[\uac00-\ud7af]", sample))
-        if hangul >= 2:
-            return "ko"
-        cjk = len(re.findall(r"[\u4e00-\u9fff]", sample))
-        if cjk >= 3:
-            return "zh"
-        thai = len(re.findall(r"[\u0e00-\u0e7f]", sample))
-        if thai >= 3:
-            return "th"
-        cyr = len(re.findall(r"[\u0400-\u04ff]", sample))
-        if cyr >= 3:
-            return "ru"
-        return None
-
-    ctx_src = " ".join(
-        str(c.get("text") or "") for c in (context or [])[-6:]
+    valid_lines = [
+        str(c.get("text") or "").strip()
+        for c in (context or [])[-6:]
         if _has_speakable_text(c.get("text"))
-    )
-    return _detect_script(ctx_src) or _detect_script(str(title or ""))
+    ]
+    if len(valid_lines) < 2:
+        return None
+    sample = " ".join(valid_lines)
+    kana = len(re.findall(r"[\u3040-\u30ff]", sample))
+    if kana >= 4:
+        return "ja"
+    hangul = len(re.findall(r"[\uac00-\ud7af]", sample))
+    if hangul >= 4:
+        return "ko"
+    cjk = len(re.findall(r"[\u4e00-\u9fff]", sample))
+    if cjk >= 10:
+        return "zh"
+    thai = len(re.findall(r"[\u0e00-\u0e7f]", sample))
+    if thai >= 8:
+        return "th"
+    cyr = len(re.findall(r"[\u0400-\u04ff]", sample))
+    if cyr >= 10:
+        return "ru"
+    return None
 
 
 def _rescue_segments_meaningful(segs: list[dict]) -> bool:
@@ -2793,6 +2814,7 @@ async def _groq_whisper_transcribe(
     prev_prompt: str = "",
     *,
     language_hint: str | None = None,
+    strict_rescue: bool = False,
 ) -> tuple[str | None, list[dict], str, str]:
     """Bước 1 của Groq dự phòng: nhận dạng giọng nói tốc độ ~200x bằng Groq Whisper API (xoay vòng nhiều key, 0 MB RAM)."""
     if not audio_mp3 and pcm_stereo is not None and len(pcm_stereo) > 0:
@@ -2809,7 +2831,7 @@ async def _groq_whisper_transcribe(
     if not candidates:
         raise GeminiError("Tất cả khoá & mô hình Groq Whisper hiện đang nghỉ hạn mức tạm thời.")
 
-    init_p = re.sub(r"[…\.]{2,}", " ", (prev_prompt or "")).strip()[-140:]
+    init_p = "" if strict_rescue else re.sub(r"[…\.]{2,}", " ", (prev_prompt or "")).strip()[-140:]
     if not _has_speakable_text(init_p):
         init_p = ""
     hc = _get_groq_client()
@@ -2838,7 +2860,7 @@ async def _groq_whisper_transcribe(
             "temperature": "0",
             "timestamp_granularities[]": ["segment", "word"],
         }
-        if language_hint:
+        if language_hint and not strict_rescue:
             form_data["language"] = language_hint
         if init_p:
             form_data["prompt"] = init_p
@@ -2872,7 +2894,7 @@ async def _groq_whisper_transcribe(
     if data_resp is None:
         raise GeminiError(f"Groq Whisper thất bại trên tất cả khoá ({len(keys)} key): {last_err}")
 
-    lang_label = _normalize_lang_label(data_resp.get("language") or language_hint)
+    lang_label = _normalize_lang_label(data_resp.get("language") or (None if strict_rescue else language_hint))
     raw_segments = data_resp.get("segments") or []
     raw_words = [
         {"start": float(w.get("start", 0.0)), "end": float(w.get("end", 0.0)), "word": str(w.get("word") or "")}
@@ -2897,6 +2919,10 @@ async def _groq_whisper_transcribe(
         if not txt or not _has_speakable_text(txt) or _is_singing_or_non_speech(raw_t, txt):
             continue
         nsp = float(seg.get("no_speech_prob") or 0.0)
+        avg_lp = seg.get("avg_logprob")
+        avg_lp_val = float(avg_lp) if isinstance(avg_lp, (int, float)) else None
+        comp_r = seg.get("compression_ratio")
+        comp_r_val = float(comp_r) if isinstance(comp_r, (int, float)) else None
         st0 = max(0.0, min(float(seg.get("start", 0.0)), duration))
         en0 = max(st0 + 0.25, min(float(seg.get("end", st0 + 1.5)), duration))
         if pcm_stereo is not None and len(pcm_stereo) > 0:
@@ -2908,10 +2934,23 @@ async def _groq_whisper_transcribe(
                 rms_check = 0.0
         else:
             rms_check = 0.05
-        # Không cắt nhầm câu thoại ngắn/kịch tính giữa cảnh nhạc nền ồn, nhưng lọc sạch ảo giác Whisper khi im lặng
+        # Lọc sạch ảo giác Whisper dựa trên đầy đủ 3 chỉ số độ tin cậy (no_speech_prob, avg_logprob, compression_ratio)
         word_len = len(re.findall(r"[^\W_]", txt, re.UNICODE))
-        if nsp > 0.85 or (nsp > 0.72 and rms_check < 0.018 and word_len <= 4) or (nsp > 0.78 and word_len <= 2):
-            continue
+        if strict_rescue:
+            # Chế độ đối chiếu sau khi Gemini đã trả 0 thoại: CHỈ nhận khi Whisper cực kỳ chắc chắn có tiếng người nói thật!
+            if nsp > 0.45 or rms_check < 0.025:
+                continue
+            if avg_lp_val is not None and avg_lp_val < -0.75:
+                continue
+            if comp_r_val is not None and comp_r_val > 2.0:
+                continue
+        else:
+            if nsp > 0.72 or (nsp > 0.58 and rms_check < 0.020 and word_len <= 5) or (nsp > 0.65 and word_len <= 2):
+                continue
+            if comp_r_val is not None and comp_r_val > 2.25:
+                continue
+            if avg_lp_val is not None and (avg_lp_val < -1.25 or (avg_lp_val < -0.95 and nsp > 0.35)):
+                continue
         if _is_hallucination(txt, rms_check, nsp):
             continue
 
@@ -3039,15 +3078,27 @@ async def _groq_llm_translate(
                 j = r.json()
                 content = (((j.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
                 obj = _extract_json_object(content)
-                arr = obj.get("items") or obj.get("segments") or []
+                arr = None
+                for k_arr in ("items", "segments", "translations", "lines", "results", "data"):
+                    cand_arr = obj.get(k_arr)
+                    if isinstance(cand_arr, list) and cand_arr:
+                        arr = cand_arr
+                        break
+                if not arr and isinstance(obj, dict) and _has_speakable_text(obj.get("translation")):
+                    arr = [obj]
                 _note_groq_ratelimit_headers(r.headers, fp, model_name, "llm")
                 if isinstance(arr, list) and arr:
-                    for row in arr:
-                        if not isinstance(row, dict) or "id" not in row:
+                    for pos_idx, row in enumerate(arr):
+                        if not isinstance(row, dict):
                             continue
-                        try:
-                            rid = int(row["id"])
-                        except (ValueError, TypeError):
+                        if "id" in row:
+                            try:
+                                rid = int(row["id"])
+                            except (ValueError, TypeError):
+                                rid = pos_idx if len(arr) == len(items) else -1
+                        elif len(arr) == len(items):
+                            rid = pos_idx
+                        else:
                             continue
                         if 0 <= rid < len(items):
                             parsed_map[rid] = row
@@ -3055,10 +3106,11 @@ async def _groq_llm_translate(
                         used_llm = model_name
                         _record_key_ok(_groq_key_health, fp, model_name)
                         break
-                # Phản hồi JSON rỗng/lệch định dạng → thử mô hình kế tiếp
+                # Phản hồi JSON rỗng/lệch định dạng → ghi nhận lỗi chẩn đoán & thử mô hình kế tiếp
                 with _pool_lock:
                     _groq_pair_cooldown[(fp, model_name)] = time.time() + 45.0
                     _ai_stats["groq_rotations"] += 1
+                _record_key_err(_groq_key_health, fp, 200, f"LLM JSON lệch ({model_name})")
                 continue
             _handle_groq_http_error(r.status_code, r.text, r.headers, key_idx, key, fp, model_name, "llm")
         except Exception as e:
@@ -3125,16 +3177,18 @@ async def _groq_transcribe_translate(
     title: str | None = None,
     *,
     trans_style: str = DEFAULT_TRANS_STYLE,
+    strict_rescue: bool = False,
 ) -> dict:
     """Động cơ dự phòng Groq Cloud (Whisper Large V3 Turbo + Llama 3.3 70B): nhanh, sắc nét, 0 MB RAM cục bộ."""
-    prev_prompt = " ".join(
+    prev_prompt = "" if strict_rescue else " ".join(
         str(c.get("text") or "").strip()
         for c in (context or [])[-2:]
         if _has_speakable_text(c.get("text"))
     )
-    lang_hint = _infer_whisper_language_hint(title, context)
+    lang_hint = None if strict_rescue else _infer_whisper_language_hint(title, context)
     lang_label, items, w_model, key_tag = await _groq_whisper_transcribe(
-        audio_mp3, pcm_stereo, duration, prev_prompt, language_hint=lang_hint
+        audio_mp3, pcm_stereo, duration, prev_prompt,
+        language_hint=lang_hint, strict_rescue=strict_rescue,
     )
     slot_lbl = key_tag.split()[0] if key_tag else ""
     slot_pfx = f"Groq key {slot_lbl}" if slot_lbl else "Groq"
@@ -3260,10 +3314,11 @@ async def transcribe_translate(
             and not groq_in_cooldown()
             and _pcm_likely_has_speech(pcm_stereo, duration)
         ):
-            log.info("Gemini trả 0 thoại trên đoạn có tín hiệu giọng nói rõ → tự đối chiếu bằng Groq Whisper để không bỏ sót thoại")
+            log.info("Gemini trả 0 thoại trên đoạn có tín hiệu giọng nói rõ → đối chiếu nghiêm ngặt bằng Groq Whisper")
             try:
                 groq_res = await _groq_transcribe_translate(
-                    audio_mp3, pcm_stereo, duration, target, context, title, trans_style=style
+                    audio_mp3, pcm_stereo, duration, target, context, title,
+                    trans_style=style, strict_rescue=True,
                 )
                 if _rescue_segments_meaningful(groq_res.get("segments") or []):
                     with _pool_lock:
