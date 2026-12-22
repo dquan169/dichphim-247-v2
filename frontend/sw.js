@@ -4,13 +4,13 @@
  * - KHÔNG BAO GIỜ chặn/lưu cache: /api/*, /media/* (HLS, mp3), /auth*, backend.json,
  *   yêu cầu khác domain (backend Render, Google Fonts), yêu cầu Range, phương thức ≠ GET.
  */
-const VERSION = "2027bh";
+const VERSION = "2027bi";
 const SHELL_CACHE = `dichphim-shell-${VERSION}`;
 const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./dist/styles.98cf1c4a.min.css",
-  "./dist/app.13d9a36e.min.js",
+  "./dist/app.ffc9ff61.min.js",
   `./manifest.webmanifest?v=${VERSION}`,
   `./logo.webp?v=${VERSION}`,
 ];

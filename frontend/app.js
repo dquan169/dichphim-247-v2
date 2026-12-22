@@ -1537,9 +1537,10 @@
   const bgBuffers = new Map();          // segIdx -> AudioBuffer (âm thanh nền + nhạc hát gốc nguyên bản)
   const speechBuffers = new Map();      // segIdx -> AudioBuffer (giọng nói gốc đã tách riêng)
   const loadingStems = new Set();       // tập các stemKey đang tải
-  let activeVoiceNode = null, activeVoiceSeg = -1, activeVoiceKey = "", activeVoiceCtxStart = 0, activeVoiceVideoAnchor = 0;
-  let activeBgNode = null, activeBgSeg = -1, activeBgCtxStart = 0, activeBgVideoAnchor = 0;
-  let activeSpeechNode = null, activeSpeechSeg = -1, activeSpeechCtxStart = 0, activeSpeechVideoAnchor = 0;
+  let activeVoiceNode = null, activeVoiceSeg = -1, activeVoiceKey = "", activeVoiceCtxStart = 0, activeVoiceVideoAnchor = 0, activeVoiceRate = 1;
+  let activeBgNode = null, activeBgSeg = -1, activeBgCtxStart = 0, activeBgVideoAnchor = 0, activeBgRate = 1;
+  let activeSpeechNode = null, activeSpeechSeg = -1, activeSpeechCtxStart = 0, activeSpeechVideoAnchor = 0, activeSpeechRate = 1;
+  let finishedVoiceSeg = -1, finishedVoiceKey = "", finishedBgSeg = -1, finishedSpeechSeg = -1;
   let lastDriftResyncAt = 0;
   let hiddenSinceAt = 0, lastAwayMs = 0;
   let audioCtxClockVal = 0, audioCtxClockAt = 0, lastAudioRecreateAt = 0;
@@ -5063,6 +5064,7 @@
     document.body.classList.add("is-watching");
     el.hero.hidden = true; el.watch.hidden = false; el.newBtn.hidden = false;
     if (typeof syncFxLoopState === "function") syncFxLoopState();
+    if (!window.Hls && (window.MediaSource || window.ManagedMediaSource)) ensureHlsJs();
     const rawTitle = (saved && (saved.title || saved.url)) || "Video đang dịch";
     const targetLang = (saved && saved.target_lang) || settings.target_lang || "vi";
     const trTitle = getCachedTitleTr(rawTitle, targetLang, saved && saved.title_tr);
@@ -5826,8 +5828,8 @@
     if (!segs || !segs.length) return -1;
     for (let k = 0; k < segs.length; k++) {
       const s = segs[k];
-      const nextStart = k + 1 < segs.length ? segs[k + 1].start : s.start + s.dur + 0.25;
-      if (t >= s.start - 0.05 && t < nextStart) return k;
+      const nextStart = k + 1 < segs.length ? segs[k + 1].start : s.start + s.dur + 0.15;
+      if (t >= s.start && t < nextStart) return k;
     }
     return t < segs[0].start ? 0 : -1;
   }
@@ -5849,7 +5851,8 @@
   function wantOrigSpeechStem() {
     if (!hasSeparatedStems() || isYtMode()) return false;
     const voiceOff = Boolean(job && job.options && job.options.voice === "off");
-    return voiceOff || (!origSpeechMuted && effectiveOrigSpeechVol() > 0);
+    // Dưới <=5% (mức mặc định gần như tắt tiếng gốc, -57 dB) không mở thêm kênh WebAudio thứ 3 để tránh vang lặp với tiếng nền <video>
+    return voiceOff || (!origSpeechMuted && effectiveOrigSpeechVol() > 5);
   }
 
   function fetchStemBuffer(jobId, kind, segIdx, map, version = 1, voiceFile = "", attempt = 0) {
@@ -6013,13 +6016,20 @@
     }
   }
 
+  function clearFinishedStems() {
+    finishedVoiceSeg = -1;
+    finishedVoiceKey = "";
+    finishedBgSeg = -1;
+    finishedSpeechSeg = -1;
+  }
+
   function stopStemNodes() {
     stopVoiceNode();
     stopBgNode();
     stopSpeechNode();
   }
 
-  function syncDualAudio(force = false) {
+  function syncDualAudio(mode = false) {
     updateAudioUnlockBanner();
     syncWatchingClass();
     if (!job || !job.dual_audio || !started) {
@@ -6040,6 +6050,9 @@
       if (audioCtx && isAudioCtxInactive(audioCtx)) resumeAudioContext(false);
       return;
     }
+
+    const hardForce = mode === "hard";
+    if (hardForce) clearFinishedStems();
 
     const nowPerf = performance.now();
     // Phát hiện WebAudio bị đóng băng đồng hồ phần cứng (zombie AudioContext trên iOS Safari sau khi để nền lâu) → tự tái tạo ngay!
@@ -6068,9 +6081,16 @@
     const rate = getPlayerRate();
     const voiceEnabled = job.options && job.options.voice !== "off" && segMeta.voice;
     const offset = Math.max(0, t - segMeta.start);
-    const hwLat = Math.min(0.14, Math.max(0, Number(audioCtx.outputLatency || audioCtx.baseLatency || 0)));
+    // Bù trễ cực nhỏ (<=30ms) riêng cho giọng thuyết minh; KHÔNG cộng hwLat vào bg/speech để không lệch pha tạo tiếng vang lặp với <video>!
+    const rawHwLat = Math.max(0, Number(audioCtx.outputLatency || audioCtx.baseLatency || 0));
+    const voiceLat = Math.min(0.03, rawHwLat);
 
-    // --- Kênh 1: Giọng thuyết minh (khớp khẩu hình, đổi giọng mượt mà không ngắt quãng) ---
+    // Khi video đã chuyển sang phân đoạn mới → xoá cờ đã kết thúc của đoạn cũ
+    if (finishedVoiceSeg !== -1 && finishedVoiceSeg !== segMeta.i) { finishedVoiceSeg = -1; finishedVoiceKey = ""; }
+    if (finishedBgSeg !== -1 && finishedBgSeg !== segMeta.i) finishedBgSeg = -1;
+    if (finishedSpeechSeg !== -1 && finishedSpeechSeg !== segMeta.i) finishedSpeechSeg = -1;
+
+    // --- Kênh 1: Giọng thuyết minh (khớp khẩu hình, không bao giờ phát lặp đoạn vừa đọc xong) ---
     if (!voiceEnabled) {
       stopVoiceNode();
     } else {
@@ -6080,14 +6100,17 @@
       if (loadedKey !== wantedKey) {
         fetchStemBuffer(job.id, "voice", segMeta.i, voiceBuffers, Number(segMeta.v || 1), segMeta.vf || "");
       }
-      const driftLim = isYtMode() ? 0.20 : 0.15;
-      const expectedT = activeVoiceVideoAnchor + (audioCtx.currentTime - activeVoiceCtxStart) * rate;
-      const drifted = activeVoiceNode && Math.abs(expectedT - t) > driftLim && (nowPerf - lastDriftResyncAt > 1500);
+      const alreadyFinished = !hardForce && finishedVoiceSeg === segMeta.i && finishedVoiceKey === loadedKey;
+      const driftLim = isYtMode() ? 0.35 : 0.42;
+      const expectedT = activeVoiceVideoAnchor + (audioCtx.currentTime - activeVoiceCtxStart) * activeVoiceRate;
+      const drifted = activeVoiceNode && Math.abs(expectedT - t) > driftLim && (nowPerf - lastDriftResyncAt > 2500);
+      const rateChanged = activeVoiceNode && Math.abs(activeVoiceRate - rate) > 0.01;
       const keySwapped = Boolean(loadedKey && activeVoiceKey !== loadedKey);
-      const needVoiceRestart = force || !activeVoiceNode || activeVoiceSeg !== segMeta.i || keySwapped || drifted;
+      const wrongSeg = activeVoiceNode && activeVoiceSeg !== segMeta.i;
+      const needVoiceRestart = !alreadyFinished && (hardForce || !activeVoiceNode || wrongSeg || keySwapped || rateChanged || drifted);
 
-      const voiceOffset = Math.max(0, offset + hwLat);
-      if (needVoiceRestart && vBuf instanceof AudioBuffer && voiceOffset < vBuf.duration - 0.03) {
+      const voiceOffset = Math.max(0, offset + voiceLat);
+      if (needVoiceRestart && vBuf instanceof AudioBuffer && voiceOffset < vBuf.duration - 0.06) {
         if (drifted) lastDriftResyncAt = nowPerf;
         stopVoiceNode();
         try {
@@ -6096,9 +6119,12 @@
           src.playbackRate.value = rate;
           src.connect(dubGain);
           src.start(0, voiceOffset);
+          const startedSeg = segMeta.i;
+          const startedKey = loadedKey;
           activeVoiceNode = src;
-          activeVoiceSeg = segMeta.i;
-          activeVoiceKey = loadedKey;
+          activeVoiceSeg = startedSeg;
+          activeVoiceKey = startedKey;
+          activeVoiceRate = rate;
           activeVoiceCtxStart = audioCtx.currentTime;
           activeVoiceVideoAnchor = t;
           src.onended = () => {
@@ -6106,7 +6132,10 @@
               activeVoiceNode = null;
               activeVoiceSeg = -1;
               activeVoiceKey = "";
-              syncDualAudio(true);
+              finishedVoiceSeg = startedSeg;
+              finishedVoiceKey = startedKey;
+              // KHÔNG truyền force=true để tránh cắt ngang & khởi động lại kênh nền/thoại đang chạy song song!
+              syncDualAudio(false);
             }
           };
         } catch {
@@ -6124,13 +6153,15 @@
         applyAudioGains(true);
       }
     } else {
-      const expectedBgT = activeBgVideoAnchor + (audioCtx.currentTime - activeBgCtxStart) * rate;
-      const bgDrifted = activeBgNode && Math.abs(expectedBgT - t) > 0.25 && (nowPerf - lastDriftResyncAt > 1500);
-      const needBgRestart = force || !activeBgNode || activeBgSeg !== segMeta.i || bgDrifted;
+      const alreadyBgDone = !hardForce && finishedBgSeg === segMeta.i;
+      const expectedBgT = activeBgVideoAnchor + (audioCtx.currentTime - activeBgCtxStart) * activeBgRate;
+      const bgDrifted = activeBgNode && Math.abs(expectedBgT - t) > 0.45 && (nowPerf - lastDriftResyncAt > 2500);
+      const bgRateChanged = activeBgNode && Math.abs(activeBgRate - rate) > 0.01;
+      const needBgRestart = !alreadyBgDone && (hardForce || !activeBgNode || activeBgSeg !== segMeta.i || bgRateChanged || bgDrifted);
       if (needBgRestart) {
         const bBuf = bgBuffers.get(segMeta.i);
-        const bgOffset = Math.max(0, offset + hwLat);
-        if (bBuf instanceof AudioBuffer && bgOffset < bBuf.duration - 0.03) {
+        const bgOffset = Math.max(0, offset);
+        if (bBuf instanceof AudioBuffer && bgOffset < bBuf.duration - 0.06) {
           if (bgDrifted) lastDriftResyncAt = nowPerf;
           stopBgNode();
           try {
@@ -6139,8 +6170,10 @@
             bSrc.playbackRate.value = rate;
             bSrc.connect(origGain);
             bSrc.start(0, bgOffset);
+            const startedBgSeg = segMeta.i;
             activeBgNode = bSrc;
-            activeBgSeg = segMeta.i;
+            activeBgSeg = startedBgSeg;
+            activeBgRate = rate;
             activeBgCtxStart = audioCtx.currentTime;
             activeBgVideoAnchor = t;
             applyAudioGains(true);
@@ -6150,7 +6183,8 @@
                 activeBgSeg = -1;
                 activeBgCtxStart = 0;
                 activeBgVideoAnchor = 0;
-                syncDualAudio(true);
+                finishedBgSeg = startedBgSeg;
+                syncDualAudio(false);
               }
             };
           } catch {
@@ -6169,16 +6203,18 @@
     }
 
     // --- Kênh 3: Giọng nói gốc đã tách riêng (speech_*.mp3 -> origSpeechGain, tăng/giảm độc lập) ---
-    if (!hasSeparatedStems() || !segMeta.speech) {
+    if (!hasSeparatedStems() || !segMeta.speech || !wantOrigSpeechStem()) {
       stopSpeechNode();
-    } else if (wantOrigSpeechStem()) {
-      const expectedSpT = activeSpeechVideoAnchor + (audioCtx.currentTime - activeSpeechCtxStart) * rate;
-      const spDrifted = activeSpeechNode && Math.abs(expectedSpT - t) > 0.25 && (nowPerf - lastDriftResyncAt > 1500);
-      const needSpeechRestart = force || !activeSpeechNode || activeSpeechSeg !== segMeta.i || spDrifted;
+    } else {
+      const alreadySpDone = !hardForce && finishedSpeechSeg === segMeta.i;
+      const expectedSpT = activeSpeechVideoAnchor + (audioCtx.currentTime - activeSpeechCtxStart) * activeSpeechRate;
+      const spDrifted = activeSpeechNode && Math.abs(expectedSpT - t) > 0.45 && (nowPerf - lastDriftResyncAt > 2500);
+      const spRateChanged = activeSpeechNode && Math.abs(activeSpeechRate - rate) > 0.01;
+      const needSpeechRestart = !alreadySpDone && (hardForce || !activeSpeechNode || activeSpeechSeg !== segMeta.i || spRateChanged || spDrifted);
       if (needSpeechRestart) {
         const sBuf = speechBuffers.get(segMeta.i);
-        const speechOffset = Math.max(0, offset + hwLat);
-        if (sBuf instanceof AudioBuffer && speechOffset < sBuf.duration - 0.03) {
+        const speechOffset = Math.max(0, offset);
+        if (sBuf instanceof AudioBuffer && speechOffset < sBuf.duration - 0.06) {
           if (spDrifted) lastDriftResyncAt = nowPerf;
           stopSpeechNode();
           try {
@@ -6187,8 +6223,10 @@
             sSrc.playbackRate.value = rate;
             sSrc.connect(origSpeechGain);
             sSrc.start(0, speechOffset);
+            const startedSpSeg = segMeta.i;
             activeSpeechNode = sSrc;
-            activeSpeechSeg = segMeta.i;
+            activeSpeechSeg = startedSpSeg;
+            activeSpeechRate = rate;
             activeSpeechCtxStart = audioCtx.currentTime;
             activeSpeechVideoAnchor = t;
             sSrc.onended = () => {
@@ -6197,7 +6235,8 @@
                 activeSpeechSeg = -1;
                 activeSpeechCtxStart = 0;
                 activeSpeechVideoAnchor = 0;
-                syncDualAudio(true);
+                finishedSpeechSeg = startedSpSeg;
+                syncDualAudio(false);
               }
             };
           } catch {
@@ -6208,8 +6247,6 @@
           fetchStemBuffer(job.id, "speech", segMeta.i, speechBuffers, 1);
         }
       }
-    } else if (activeSpeechNode && activeSpeechSeg !== segMeta.i) {
-      stopSpeechNode();
     }
   }
 
@@ -6425,13 +6462,16 @@
 
     const curJobId = job ? job.id : null;
     const hasMse = Boolean(window.MediaSource || window.ManagedMediaSource);
-    if (!window.Hls && hasMse && !IS_IOS) {
+    // Phải nạp hls.js trên CẢ iPhone (iOS 17.1+ hỗ trợ ManagedMediaSource) để trình phát hiện thanh tua video bình thường
+    // thay vì bị AVPlayer Native HLS biến thành «Phát trực tiếp» và giật mốc currentTime!
+    if (!window.Hls && hasMse) {
       await ensureHlsJs();
       if (!job || job.id !== curJobId || !started) return;
     }
 
     el.ytHost.hidden = true;
     el.video.hidden = false;
+    el.video.querySelectorAll("source").forEach((s) => s.remove());
     userNativeMuted = false;
     setVideoMutedByApp(false);
     const src = api(job.playlist);
@@ -6439,10 +6479,13 @@
     const canHlsJs = Boolean(window.Hls && window.Hls.isSupported());
     usingNativeHls = !canHlsJs && Boolean(el.video.canPlayType("application/vnd.apple.mpegurl"));
 
-    // Chỉ gắn crossorigin="anonymous" cho hls.js (Chrome/Edge/Firefox).
-    // Trên iOS Safari (Native HLS), bỏ crossorigin để AVPlayer không bị kẹt xoay vòng với luồng cross-origin!
+    // Chỉ gắn crossorigin="anonymous" cho hls.js (Chrome/Edge/Firefox & iOS ManagedMediaSource).
+    // Trên iOS cũ không có ManagedMediaSource (Native HLS), bỏ crossorigin để AVPlayer không kẹt xoay vòng!
     if (canHlsJs) {
       el.video.crossOrigin = "anonymous";
+      if (!window.MediaSource && window.ManagedMediaSource) {
+        try { el.video.disableRemotePlayback = true; } catch { /* ignore */ }
+      }
     } else {
       el.video.removeAttribute("crossorigin");
     }
@@ -6455,7 +6498,8 @@
     if (canHlsJs) {
       let manifestParsed = false;
       hls = new Hls({
-        startPosition: startPos, liveSyncDurationCount: 2, maxBufferLength: 60, backBufferLength: 180,
+        startPosition: startPos, liveSyncDurationCount: 2, liveDurationInfinity: false,
+        maxBufferLength: 60, backBufferLength: 180,
         manifestLoadingMaxRetry: 10, levelLoadingMaxRetry: 10, fragLoadingMaxRetry: 10,
       });
       hls.loadSource(src);
@@ -6711,6 +6755,7 @@
   });
   el.video.addEventListener("seeking", () => {
     stopStemNodes();
+    clearFinishedStems();
     revealControls(3600);
     // Nếu người dùng chủ động kéo thanh tua → huỷ mốc tua tự động cũ để không bị giật ngược lại!
     if (Date.now() > programmaticSeekUntil && pendingSeekTime > 0.8) {
@@ -6730,11 +6775,11 @@
       setBufferWait(false);
     }
     prefetchAudioStems();
-    syncDualAudio(true);
+    syncDualAudio("hard");
     if (typeof syncPlaybackStep === "function") syncPlaybackStep();
     persistActiveJob(false);
   });
-  el.video.addEventListener("ratechange", () => syncDualAudio(true));
+  el.video.addEventListener("ratechange", () => syncDualAudio("hard"));
   el.video.addEventListener("ended", () => {
     stopStemNodes();
     if (job && started && !isYtMode() && serverSessionLost) {
@@ -6897,6 +6942,7 @@
     voiceReqSeq++;
     if (typeof stopPlaybackLoop === "function") stopPlaybackLoop();
     stopStemNodes();
+    clearFinishedStems();
     setBufferWait(false);
     pendingResumePaused = false;
     pendingResumeOrigTarget = 0;
@@ -6927,7 +6973,9 @@
     exitPseudoFs();
     closeFsMixer();
     delete el.video.dataset.retried;
-    el.video.pause(); el.video.removeAttribute("src"); el.video.removeAttribute("poster"); el.video.load();
+    el.video.pause();
+    el.video.querySelectorAll("source").forEach((s) => s.remove());
+    el.video.removeAttribute("src"); el.video.removeAttribute("poster"); el.video.load();
     el.status.classList.remove("thumb"); el.status.style.backgroundImage = "";
     el.subOrig.textContent = ""; el.subTr.textContent = ""; lastCueKey = null;
     clearNativeTrack();

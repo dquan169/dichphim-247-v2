@@ -119,30 +119,30 @@ _MT_CLIENT: httpx.AsyncClient | None = None
 
 GEMINI_MODEL_CHAIN = [
     "gemini-helium",
-    "gemini-4-neon",
-    "gemini-4-hydrogen",
     "gemini-3.5-flash",
+    "gemini-2.5-flash",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "gemini-3-flash-preview",
     "gemini-3.7-flash",
     "gemini-3.8-flash",
-    "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
 ]
 
 # Danh sách mô hình hoạt động chính thức trên Vertex AI Express Mode (khoá đầu AQ.)
 VERTEX_EXPRESS_MODEL_CHAIN = [
     "gemini-helium",
-    "gemini-4-neon",
-    "gemini-4-hydrogen",
     "gemini-3.5-flash",
+    "gemini-2.5-flash",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "gemini-3-flash-preview",
     "gemini-3.8-flash",
     "gemini-3.7-flash",
-    "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
 ]
 
@@ -1490,29 +1490,34 @@ async def _gemini_transcribe_translate(
     contents = [types.Part.from_bytes(data=audio_mp3, mime_type="audio/mpeg"),
                 _prompt(duration, target, context, title, trans_style=style)]
     has_groq = config.has_groq_key() and not groq_in_cooldown()
-    # Xoay vòng luân phiên (round-robin) + failover nhanh 5.0s: nếu 1 key chậm/treo >5s lập tức chuyển sang key kế tiếp!
-    fast_timeout = max(3.5, min(8.0, float(os.getenv("GEMINI_KEY_TIMEOUT_S", "5.0") or "5.0")))
-    max_attempts = min(len(candidates), max(5, len(keys)) if has_groq else max(8, len(keys) * 2))
-    deadline = time.time() + (16.5 if has_groq else 36.0)
-    per_req_cap = fast_timeout if has_groq else max(fast_timeout, 8.0)
+    # Xoay vòng luân phiên (round-robin) + failover thông minh cho audio 8–12s:
+    # 8.5s đủ cho gemini-helium (thinking_level=LOW) nghe-dịch chuẩn xác không bị cắt oan giữa chừng,
+    # đồng thời tự chuyển model kế tiếp (gemini-3.5-flash / 2.5-flash) ngay sau 2 lần 503/timeout cùng model thay vì tụt sang Groq!
+    fast_timeout = max(4.0, min(14.0, float(os.getenv("GEMINI_KEY_TIMEOUT_S", "8.5") or "8.5")))
+    max_attempts = min(len(candidates), max(6, len(keys)) if has_groq else max(10, len(keys) * 2))
+    deadline = time.time() + (26.0 if has_groq else 45.0)
+    per_req_cap = fast_timeout if has_groq else max(fast_timeout, 11.0)
 
     last = None
     tried = 0
     tier_skipped_models: dict[str, int] = {}
+    model_transient_fails: dict[str, int] = {}
     for key_idx, key, fp, model_name in candidates:
         now = time.time()
         if tried >= max_attempts or (tried > 0 and now >= deadline):
             break
         if tier_skipped_models.get(model_name, 0) >= 2:
             continue
+        if model_transient_fails.get(model_name, 0) >= 2:
+            continue
         backend = _gemini_backend_for_key(key)
         # Bỏ qua nếu một luồng song song khác vừa đưa cặp/key/model này vào cooldown
         if now < _gemini_key_cooldown.get(fp, 0.0) or now < _gemini_model_dead.get((backend, model_name), 0.0) or now < _gemini_pair_cooldown.get((fp, model_name), 0.0):
             continue
         tried += 1
-        # 2 lượt đầu dùng ngưỡng chuyển nhanh 5.0s để tránh kẹt key chậm; từ lượt 3 nới nhẹ lên 7.5s cho đoạn thoại dày
-        attempt_cap = fast_timeout if tried <= 2 else min(8.5 if has_groq else 14.0, max(fast_timeout + 2.5, per_req_cap))
-        req_timeout = min(attempt_cap, max(3.5, deadline - now))
+        # 2 lượt đầu dùng fast_timeout (mặc định 8.5s); từ lượt 3 nới nhẹ lên 11.5s cho đoạn thoại dày
+        attempt_cap = fast_timeout if tried <= 2 else min(11.5 if has_groq else 16.0, max(fast_timeout + 2.5, per_req_cap))
+        req_timeout = min(attempt_cap, max(4.0, deadline - now))
         try:
             resp, used_model, used_surface = await _gemini_generate_with_surface_retry(
                 key_idx, key, fp, model_name, backend, contents, req_timeout, deadline, attempt_cap,
@@ -1607,15 +1612,18 @@ async def _gemini_transcribe_translate(
             continue
         except (errors.ServerError, asyncio.TimeoutError, json.JSONDecodeError, GeminiError, Exception) as e:
             last = e
-            # Chỉ tạm nghỉ ngắn ở cấp cặp (key, model) để key tự hồi phục nhanh (giữ đủ 10/10 ready) và xoay ngay sang key kế tiếp!
+            if isinstance(e, (errors.ServerError, asyncio.TimeoutError)):
+                model_transient_fails[model_name] = model_transient_fails.get(model_name, 0) + 1
+            # Chỉ tạm nghỉ ngắn ở cấp cặp (key, model) để key tự hồi phục nhanh (giữ đủ 10/10 ready) và xoay ngay sang key/model kế tiếp!
             cool_s = 12.0 if isinstance(e, asyncio.TimeoutError) else (15.0 if isinstance(e, (GeminiError, errors.ServerError)) else 20.0)
             with _pool_lock:
                 _gemini_pair_cooldown[(fp, model_name)] = time.time() + cool_s
                 _ai_stats["gemini_rotations"] += 1
             _record_key_err(_gemini_key_health, fp, getattr(e, "code", None), f"Tạm bận: {type(e).__name__}")
-            log.warning("Gemini %s · %s quá %.1fs / tạm bận (%s) → chuyển ngay sang key kế tiếp", _key_tag(key_idx, key), model_name, req_timeout, type(e).__name__)
+            log.warning("Gemini %s · %s quá %.1fs / tạm bận (%s) → chuyển ngay sang key/model kế tiếp", _key_tag(key_idx, key), model_name, req_timeout, type(e).__name__)
             continue
-    raise GeminiError(f"Gemini hết hạn mức hoặc tạm bận trên tất cả khoá ({len(keys)} key): {last}")
+    last_desc = (f"{type(last).__name__}: {str(last).strip()}" if str(last).strip() else type(last).__name__) if last is not None else "hết thời gian chờ"
+    raise GeminiError(f"Gemini hết hạn mức hoặc tạm bận trên tất cả khoá ({len(keys)} key): {last_desc}")
 
 
 _NON_SPEECH_EXACT = {
