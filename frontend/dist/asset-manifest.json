@@ -1,6 +1,7 @@
 {
-  "js": "dist/app.e16f7d01.min.js",
-  "css": "dist/styles.0672b171.min.css",
+  "js": "dist/app.13d9a36e.min.js",
+  "css": "dist/styles.98cf1c4a.min.css",
   "hls": "dist/hls.f7e2119b.min.js",
-  "builtAt": "2026-12-22T12:59:04.675Z"
+  "htmlMin": "dist/index.min.html",
+  "builtAt": "2026-12-22T13:09:50.375Z"
 }

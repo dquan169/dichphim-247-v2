@@ -31,8 +31,8 @@ html[data-theme="default"] {
   --radius: 18px;
   --radius-sm: 12px;
   --shadow: 0 1px 0 hsl(200 60% 92% / .08) inset, 0 24px 58px -22px hsl(212 60% 2% / .82);
-  --font: "Be Vietnam Pro", "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-display: "Plus Jakarta Sans", "Be Vietnam Pro", system-ui, sans-serif;
+  --font: "Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", sans-serif;
   --sub-scale: 1;
   color-scheme: dark;
 }

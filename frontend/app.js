@@ -1331,8 +1331,9 @@
   }
 
   let lastFxFrame = 0;
+  let fxBootReady = false;
   function shouldRunFxLoop() {
-    if (!fxCtx || !settings.fx || settings.eco || document.hidden) return false;
+    if (!fxBootReady || !fxCtx || !settings.fx || settings.eco || document.hidden) return false;
     if (typeof isAnyFs === "function" && isAnyFs()) return false;
     if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
     // Ở giao diện Noel: bông tuyết nhỏ rơi dịu nhẹ xuyên suốt toàn web (kể cả khi đang ở trang xem phim không toàn màn hình)
@@ -7991,13 +7992,25 @@
   }
 
   applyTheme();
-  resizeFestiveCanvas();
-  resetFestiveParticles();
-  bumpFxActivity();
   renderAuthUi();
   setAuthMode("register");
   renderHistoryUi();
   renderSettings();
+  const startFestiveCanvasDeferred = () => {
+    if (fxBootReady) return;
+    fxBootReady = true;
+    resizeFestiveCanvas();
+    resetFestiveParticles();
+    bumpFxActivity();
+  };
+  const fxDelayMs = IS_MOBILE_DEVICE ? 1600 : 750;
+  setTimeout(() => {
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(startFestiveCanvasDeferred, { timeout: 1200 });
+    } else {
+      requestAnimationFrame(startFestiveCanvasDeferred);
+    }
+  }, fxDelayMs);
 
   window.addEventListener("hashchange", () => {
     if (location.hash === "#login" || location.hash === "#admin") {

@@ -97,21 +97,41 @@ fs.writeFileSync(indexPath, html, "utf-8");
 // 5. Cập nhật tham chiếu hashed trong frontend/sw.js
 const swPath = path.join(FE, "sw.js");
 let sw = fs.readFileSync(swPath, "utf-8");
-sw = sw.replace(/`?\.\/(?:styles\.css\?v=\$\{VERSION\}|dist\/styles\.[0-9a-f]+\.min\.css)`?/, `"./dist/${cssOutName}"`);
-sw = sw.replace(/`?\.\/(?:app\.js\?v=\$\{VERSION\}|dist\/app\.[0-9a-f]+\.min\.js)`?/, `"./dist/${jsOutName}"`);
+sw = sw.replace(/["'`]\.\/(?:styles\.css\?v=\$\{VERSION\}|dist\/styles\.[0-9a-f]+\.min\.css)["'`]/, `"./dist/${cssOutName}"`);
+sw = sw.replace(/["'`]\.\/(?:app\.js\?v=\$\{VERSION\}|dist\/app\.[0-9a-f]+\.min\.js)["'`]/, `"./dist/${jsOutName}"`);
 fs.writeFileSync(swPath, sw, "utf-8");
 
-// 6. Ghi manifest build (tiện đối chiếu & đồng bộ HF Space)
+// 6. Tạo bản HTML gọn (giữ nguyên mọi <script>/<style>/<textarea>) cho tĩnh không nén gzip (HF Space)
+function compactHtml(src) {
+  const saved = [];
+  let s = src.replace(/<(script|style|textarea|pre)\b[\s\S]*?<\/\1>/gi, (m) => {
+    const idx = saved.push(m) - 1;
+    return `__HOLD_${idx}__`;
+  });
+  s = s.replace(/<!--[\s\S]*?-->/g, "");
+  s = s.replace(/^[ \t]+/gm, "");
+  s = s.replace(/\n{2,}/g, "\n");
+  s = s.replace(/>\n+</g, "><");
+  s = s.replace(/__HOLD_(\d+)__/g, (_, i) => saved[Number(i)]);
+  return s.trim() + "\n";
+}
+const minHtml = Buffer.from(compactHtml(html), "utf-8");
+fs.writeFileSync(path.join(DIST, "index.min.html"), minHtml);
+
+// 7. Ghi manifest build (tiện đối chiếu & đồng bộ HF Space)
 const manifest = {
   js: `dist/${jsOutName}`,
   css: `dist/${cssOutName}`,
   hls: `dist/${hlsOutName}`,
+  htmlMin: "dist/index.min.html",
   builtAt: new Date().toISOString(),
 };
 fs.writeFileSync(path.join(DIST, "asset-manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf-8");
 
 const pct = (a, b) => (((a - b) / a) * 100).toFixed(1);
+const rawHtmlBuf = Buffer.from(html, "utf-8");
 console.log("=== FRONTEND BUILD COMPLETE ===");
+console.log(`index.html : ${rawKb(rawHtmlBuf)} KB -> ${rawKb(minHtml)} KB (-${pct(rawHtmlBuf.length, minHtml.length)}%) | gzip ${gzKb(minHtml)} KB  [dist/index.min.html]`);
 console.log(`app.js     : ${rawKb(rawJs)} KB -> ${rawKb(minJs)} KB (-${pct(rawJs.length, minJs.length)}%) | gzip ${gzKb(minJs)} KB  [${jsOutName}]`);
 console.log(`styles.css : ${rawKb(rawCss)} KB -> ${rawKb(minCss)} KB (-${pct(rawCss.length, minCss.length)}%) | gzip ${gzKb(minCss)} KB  [${cssOutName}]`);
 console.log(`hls.min.js : ${rawKb(rawHls)} KB (self-hosted, lazy-loaded on play) | gzip ${gzKb(rawHls)} KB  [${hlsOutName}]`);

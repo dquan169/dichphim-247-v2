@@ -366,7 +366,7 @@ def _detect_media_type(data: bytes, content_type: str | None = None) -> str:
 
 
 def _optimize_thumb_bytes(raw: bytes, content_type: str | None = None) -> tuple[bytes, str]:
-    """Chuẩn hoá ảnh bìa về 16:9 (480x270) WebP gọn nhẹ (~15-35KB) nếu có Pillow, tránh lệch khung."""
+    """Chuẩn hoá ảnh bìa về 16:9 (480x270) WebP gọn nhẹ (~12–25KB) qua Pillow hoặc ffmpeg."""
     try:
         from io import BytesIO
         from PIL import Image
@@ -389,23 +389,54 @@ def _optimize_thumb_bytes(raw: bytes, content_type: str | None = None) -> tuple[
             im = im.crop((0, y0, w, y0 + nh))
         im = im.resize((tw, th), Image.Resampling.LANCZOS)
         buf = BytesIO()
-        im.save(buf, "WEBP", quality=82, method=4)
-        return buf.getvalue(), "image/webp"
+        im.save(buf, "WEBP", quality=76, method=4)
+        out = buf.getvalue()
+        if out and len(out) < len(raw):
+            return out, "image/webp"
     except Exception:
-        return raw, _detect_media_type(raw, content_type)
+        pass
+
+    # Fallback bằng ffmpeg (luôn có sẵn trên Render/Docker kể cả khi không cài Pillow)
+    cur_mime = _detect_media_type(raw, content_type)
+    if len(raw) > 28_000 or cur_mime != "image/webp":
+        try:
+            import subprocess
+            vf = "scale=480:270:force_original_aspect_ratio=increase,crop=480:270"
+            for codec_args, out_mime in (
+                (["-c:v", "libwebp", "-quality", "74", "-f", "webp"], "image/webp"),
+                (["-c:v", "mjpeg", "-q:v", "6", "-f", "image2pipe"], "image/jpeg"),
+            ):
+                p = subprocess.run(
+                    ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-frames:v", "1", "-vf", vf, *codec_args, "pipe:1"],
+                    input=raw,
+                    capture_output=True,
+                    timeout=6,
+                    check=False,
+                )
+                if p.returncode == 0 and len(p.stdout) > 1000 and (len(p.stdout) < len(raw) or out_mime == "image/webp"):
+                    return p.stdout, out_mime
+        except Exception:
+            pass
+    return raw, cur_mime
 
 
 async def _download_thumb_bytes(urls: list[str], client: httpx.AsyncClient) -> tuple[bytes, str] | None:
+    expanded: list[str] = []
     for u in urls:
         clean = str(u or "").strip()
         if not clean:
             continue
         if clean.startswith("http://"):
             clean = "https://" + clean[7:]
+        # Bilibili CDN (hdslb.com) hỗ trợ trả thẳng 480x270 WebP nhẹ 15KB ngay từ cạnh CDN
+        if "hdslb.com/" in clean and "@" not in clean.split("/")[-1]:
+            expanded.append(f"{clean}@480w_270h_1c.webp")
+        expanded.append(clean)
+    for clean in expanded:
         try:
             r = await client.get(clean, headers={"User-Agent": _DESKTOP_UA}, timeout=7.5)
             if r.status_code == 200 and len(r.content) > 1500:
-                return _optimize_thumb_bytes(r.content, r.headers.get("content-type"))
+                return await asyncio.to_thread(_optimize_thumb_bytes, r.content, r.headers.get("content-type"))
         except Exception:
             continue
     return None
