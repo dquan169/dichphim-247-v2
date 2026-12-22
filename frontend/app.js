@@ -446,22 +446,52 @@
   ];
   const RANDOM_PICKS = [
     {
-      title: "TED Talk · Thử điều mới trong 30 ngày (3 phút)",
-      url: "https://www.ted.com/talks/matt_cutts_try_something_new_for_30_days",
-      voice: "ai", ai_voice: "ai_review",
-      note: "Gợi ý thử với giọng CapCut Review Phim Hot cực cuốn!",
-    },
-    {
-      title: "Tears of Steel · Phim Sci-Fi điện ảnh (12 phút)",
-      url: "https://archive.org/details/Tears-of-Steel",
+      title: "Ngõ Vạn Gia · Tập 1: Một Sợi Mì, Ba Trăm Dặm (Bilibili)",
+      url: "https://www.bilibili.com/video/BV1XDUJzSEvg",
+      thumbnail: "./assets/samples/bili-vangia.webp?v=2027ba",
+      extractor: "Bilibili",
       voice: "auto", ai_voice: "ai_review",
-      note: "Gợi ý chế độ Nam & Nữ tự phân vai theo từng nhân vật!",
+      note: "Hoạt hình Trung siêu cuốn — thử chế độ Nam & Nữ tự phân vai!",
     },
     {
-      title: "Sintel · Phim hoạt hình giả tưởng (15 phút)",
-      url: "https://archive.org/details/Sintel",
+      title: "Điệp Viên 327: Nhiệm Vụ Tiệm Cắt Tóc (YouTube)",
+      url: "https://www.youtube.com/watch?v=mN0zPOpADL4",
+      thumbnail: "./assets/samples/yt-agent327.webp?v=2027ba",
+      extractor: "YouTube",
+      voice: "auto", ai_voice: "ai_review",
+      note: "Phim hành động hài 3D cực mượt — dịch phim ảnh siêu tự nhiên!",
+    },
+    {
+      title: "Review Phim: Ngày Kinh Hoàng · The Day After Tomorrow (Douyin)",
+      url: "https://www.douyin.com/video/7457561378014989577",
+      thumbnail: "./assets/samples/dy-dayafter.webp?v=2027ba",
+      extractor: "Douyin",
+      voice: "ai", ai_voice: "ai_review",
+      note: "Thử ngay giọng CapCut Review Phim Hot chuẩn điện ảnh!",
+    },
+    {
+      title: "Kiểu Tóc Phim Thần Tượng 2000 Biến Đâu Mất Rồi? (Bilibili)",
+      url: "https://www.bilibili.com/video/BV1hFUszFEfo",
+      thumbnail: "./assets/samples/bili-phim2000.webp?v=2027ba",
+      extractor: "Bilibili",
       voice: "female", ai_voice: "capcut_sweet",
-      note: "Gợi ý thử với giọng Nữ Hoài My truyền cảm như rạp chiếu!",
+      note: "Bình luận phim siêu thú vị — hợp giọng Nữ Hoài My truyền cảm!",
+    },
+    {
+      title: "Sprite Fright · Hoạt Hình Kinh Dị Hài 80s (YouTube)",
+      url: "https://www.youtube.com/watch?v=_cMxraX_5RE",
+      thumbnail: "./assets/samples/yt-sprite.webp?v=2027ba",
+      extractor: "YouTube",
+      voice: "auto", ai_voice: "ai_review",
+      note: "Thoại tiếng Anh dồn dập — thuyết minh khớp khẩu hình từng nhân vật!",
+    },
+    {
+      title: "Review Phim Sci-Fi: Con Đường Tử Thần Vũ Trụ (Douyin)",
+      url: "https://www.douyin.com/video/7531345827143470378",
+      thumbnail: "./assets/samples/dy-space.webp?v=2027ba",
+      extractor: "Douyin",
+      voice: "ai", ai_voice: "ai_review",
+      note: "Khoa học viễn tưởng gay cấn — nghe giọng review cực đã tai!",
     },
   ];
   let lastFunIdx = -1;
@@ -859,7 +889,11 @@
         save();
         renderSettings();
         el.input.value = pick.url;
-        createJob(pick.url);
+        createJob(pick.url, {
+          title: pick.title,
+          thumbnail: pick.thumbnail,
+          extractor: pick.extractor,
+        });
       });
     });
   }
@@ -2226,6 +2260,39 @@
     return new Date(tsSec * 1000).toLocaleDateString("vi-VN");
   }
 
+  function normalizeThumbUrl(url) {
+    const s = String(url || "").trim();
+    if (!s) return "";
+    if (/^http:\/\//i.test(s) && (location.protocol === "https:" || /hdslb\.com|douyinpic\.com|ytimg\.com/i.test(s))) {
+      return "https://" + s.slice(7);
+    }
+    return s;
+  }
+
+  function createThumbElement({ url, className, tagFallback, fallbackText, onClick }) {
+    const safeUrl = normalizeThumbUrl(url);
+    const makeFallback = () => {
+      const box = document.createElement(tagFallback || "span");
+      box.className = className;
+      box.textContent = fallbackText;
+      if (onClick) box.addEventListener("click", onClick);
+      return box;
+    };
+    if (!safeUrl) return makeFallback();
+    const img = document.createElement("img");
+    img.className = className;
+    img.referrerPolicy = "no-referrer";
+    img.decoding = "async";
+    img.loading = "lazy";
+    img.alt = "";
+    img.src = safeUrl;
+    if (onClick) img.addEventListener("click", onClick);
+    img.addEventListener("error", () => {
+      if (img.parentNode) img.replaceWith(makeFallback());
+    }, { once: true });
+    return img;
+  }
+
   function renderHistoryUi() {
     el.historyCountBadge.textContent = String(historyItems.length);
     el.clearHistoryBtn.hidden = historyItems.length === 0;
@@ -2238,19 +2305,13 @@
         const li = document.createElement("li");
         li.className = "history-item";
 
-        let thumbEl;
-        if (item.thumbnail) {
-          thumbEl = document.createElement("img");
-          thumbEl.className = "history-thumb";
-          thumbEl.src = item.thumbnail;
-          thumbEl.alt = "";
-          thumbEl.loading = "lazy";
-        } else {
-          thumbEl = document.createElement("div");
-          thumbEl.className = "history-thumb";
-          thumbEl.textContent = (item.extractor || "HD").slice(0, 4).toUpperCase();
-        }
-        thumbEl.addEventListener("click", () => resumeHistoryItem(item));
+        const thumbEl = createThumbElement({
+          url: item.thumbnail,
+          className: "history-thumb",
+          tagFallback: "div",
+          fallbackText: (item.extractor || "HD").slice(0, 4).toUpperCase(),
+          onClick: () => resumeHistoryItem(item),
+        });
 
         const main = document.createElement("div");
         main.className = "history-main";
@@ -2324,19 +2385,12 @@
         card.className = "recent-card";
         card.addEventListener("click", () => resumeHistoryItem(item));
 
-        if (item.thumbnail) {
-          const img = document.createElement("img");
-          img.className = "recent-thumb";
-          img.src = item.thumbnail;
-          img.alt = "";
-          img.loading = "lazy";
-          card.append(img);
-        } else {
-          const box = document.createElement("span");
-          box.className = "recent-thumb";
-          box.textContent = (item.extractor || "HD").slice(0, 3).toUpperCase();
-          card.append(box);
-        }
+        card.append(createThumbElement({
+          url: item.thumbnail,
+          className: "recent-thumb",
+          tagFallback: "span",
+          fallbackText: (item.extractor || "HD").slice(0, 3).toUpperCase(),
+        }));
         const info = document.createElement("span");
         info.className = "recent-info";
         const tt = document.createElement("span");
@@ -3666,11 +3720,16 @@
     btn.addEventListener("click", () => applyLiveVoiceChange({ dub_speed: btn.dataset.watchSpeed }));
   });
 
-  document.querySelectorAll(".sample-chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
+  document.querySelectorAll(".sample-card, .sample-chip").forEach((card) => {
+    card.addEventListener("click", () => {
       ensureAudioContext(true);
-      el.input.value = chip.dataset.url;
-      createJob(chip.dataset.url);
+      const url = card.dataset.url;
+      el.input.value = url;
+      createJob(url, {
+        title: card.dataset.title || undefined,
+        thumbnail: card.dataset.thumb || undefined,
+        extractor: card.dataset.extractor || undefined,
+      });
     });
   });
 
@@ -4592,7 +4651,8 @@
     }
     if (el.wgPageThumb) {
       if (thumb && /^https?:\/\//i.test(thumb)) {
-        el.wgPageThumb.src = thumb;
+        el.wgPageThumb.referrerPolicy = "no-referrer";
+        el.wgPageThumb.src = normalizeThumbUrl(thumb);
         el.wgPageThumb.hidden = false;
         el.wgPageThumb.onerror = () => { el.wgPageThumb.hidden = true; };
       } else {
@@ -5369,7 +5429,7 @@
       renderBilingualTitle(el.title, rawTitle, trTitle);
       document.title = info.title ? `${formatBilingualTitle(info.title, trTitle)} · Quân Học Giỏi` : "Quân Học Giỏi";
     }
-    if (info.thumbnail && !el.video.poster) el.video.poster = info.thumbnail;
+    if (info.thumbnail && !el.video.poster) el.video.poster = normalizeThumbUrl(info.thumbnail);
     if ((info.title && info.title !== prevTitle) || (trTitle && trTitle !== prevTitleTr)) persistActiveJob(true);
 
     const engineLabel = d.player_mode === "youtube"
@@ -6577,8 +6637,11 @@
     el.errCookiesBtn.hidden = true;
     el.statusHomeBtn.hidden = !showHome;
     if (thumb) {
-      el.status.classList.add("thumb");
-      el.status.style.backgroundImage = `linear-gradient(hsl(0 0% 4% / .78), hsl(0 0% 2% / .92)), url("${thumb.replace(/"/g, "%22")}")`;
+      const safeThumb = normalizeThumbUrl(thumb);
+      if (safeThumb) {
+        el.status.classList.add("thumb");
+        el.status.style.backgroundImage = `linear-gradient(hsl(0 0% 4% / .78), hsl(0 0% 2% / .92)), url("${safeThumb.replace(/"/g, "%22")}")`;
+      }
     }
   }
   function hideStatus() { el.status.classList.add("gone"); }

@@ -3,7 +3,7 @@
  * - KHÔNG BAO GIỜ chặn/lưu cache: /api/*, /media/* (HLS, mp3), /auth*, backend.json,
  *   yêu cầu khác domain (backend Render, Google Fonts, CDN hls.js), yêu cầu Range, phương thức ≠ GET.
  */
-const VERSION = "2027az";
+const VERSION = "2027ba";
 const SHELL_CACHE = `dichphim-shell-${VERSION}`;
 const SHELL_ASSETS = [
   "./",
@@ -20,6 +20,12 @@ const SHELL_ASSETS = [
   `./icons/apple-touch-icon.png?v=${VERSION}`,
   `./assets/anxin-walk.webp?v=${VERSION}`,
   `./assets/gautruc-run.webp?v=${VERSION}`,
+  `./assets/samples/bili-vangia.webp?v=${VERSION}`,
+  `./assets/samples/bili-phim2000.webp?v=${VERSION}`,
+  `./assets/samples/yt-agent327.webp?v=${VERSION}`,
+  `./assets/samples/yt-sprite.webp?v=${VERSION}`,
+  `./assets/samples/dy-dayafter.webp?v=${VERSION}`,
+  `./assets/samples/dy-space.webp?v=${VERSION}`,
 ];
 
 self.addEventListener("install", (event) => {
