@@ -31,6 +31,14 @@ log = logging.getLogger("dichphim.app")
 JOBS: dict[str, Job] = {}
 _ADMIN_FAILS: dict[str, list[float]] = defaultdict(list)
 _SCAN_HITS: dict[str, list[float]] = defaultdict(list)
+_LAST_ACTIVITY_AT: float = time.time()
+
+
+def _touch_activity() -> float:
+    global _LAST_ACTIVITY_AT
+    now = time.time()
+    _LAST_ACTIVITY_AT = now
+    return now
 
 
 def _prune_jobs_and_memory(trim_heap: bool = True) -> None:
@@ -85,10 +93,11 @@ async def _keepalive_loop():
         try:
             _prune_jobs_and_memory(trim_heap=True)
             now = time.time()
-            if ping_url and (now - last_ping) >= 240:
-                keep_alive = any(
+            if ping_url and (now - last_ping) >= 180:
+                recent_activity = (now - _LAST_ACTIVITY_AT) < min(1800, config.KEEPALIVE_IDLE_SECONDS)
+                keep_alive = recent_activity or any(
                     j.status in ("resolving", "processing")
-                    or (j.status in ("paused", "done") and (now - getattr(j, "last_access", j.created)) < config.KEEPALIVE_IDLE_SECONDS)
+                    or (j.status in ("paused", "done", "stopped") and (now - getattr(j, "last_access", j.created)) < config.KEEPALIVE_IDLE_SECONDS)
                     for j in JOBS.values()
                 )
                 if keep_alive:
@@ -1044,6 +1053,7 @@ async def create_job(
     )
     job = Job(url, opts, start_at=start_at, referer=referer)
     JOBS[job.id] = job
+    _touch_activity()
     asyncio.create_task(job.run())
 
     user = _current_user(authorization)
@@ -1235,7 +1245,7 @@ def _job(job_id: str) -> Job:
             JOBS[job.id] = job
     if not job:
         raise HTTPException(404, "Không tìm thấy phiên dịch")
-    job.last_access = time.time()
+    job.last_access = _touch_activity()
     try:
         os.utime(config.DATA_DIR / job.id, None)
     except OSError:
@@ -1322,9 +1332,10 @@ async def media_file(job_id: str, name: str):
         r"(index\.m3u8|seg_\d{5}\.ts|bg_\d{5}\.mp3|speech_\d{5}\.mp3|voice_\d{5}(?:_[a-f0-9]{6,16})?\.mp3)", name
     ):
         raise HTTPException(404)
+    now = _touch_activity()
     j = JOBS.get(job_id)
     if j is not None:
-        j.last_access = time.time()
+        j.last_access = now
     path = config.DATA_DIR / job_id / "out" / name
     if not path.exists():
         raise HTTPException(404)

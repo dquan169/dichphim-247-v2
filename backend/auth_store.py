@@ -433,26 +433,48 @@ def upsert_history(user: dict | None, client_ip: str | None, entry: dict) -> lis
     if not item_id:
         item_id = hashlib.sha1(url.encode("utf-8")).hexdigest()[:10]
 
-    clean = {
-        "id": item_id,
-        "job_id": str(entry.get("job_id") or item_id),
-        "url": url,
-        "title": str(entry.get("title") or "Video")[:180],
-        "title_tr": (str(entry.get("title_tr")).strip()[:220] or None) if entry.get("title_tr") else None,
-        "thumbnail": entry.get("thumbnail") or None,
-        "extractor": str(entry.get("extractor") or "Web")[:40],
-        "language": entry.get("language") or None,
-        "target_lang": str(entry.get("target_lang") or "vi")[:12],
-        "duration": entry.get("duration"),
-        "published_duration": float(entry.get("published_duration") or 0),
-        "last_time": float(entry.get("last_time") or 0),
-        "cue_count": int(entry.get("cue_count") or 0),
-        "updated_at": float(entry.get("updated_at") or time.time()),
-    }
+    raw_title = str(entry.get("title") or "").strip()
+    is_placeholder_title = not raw_title or raw_title in ("Video", "Đang lấy thông tin…") or raw_title == url
+    raw_ext = str(entry.get("extractor") or "").strip()
 
     with _LOCK:
         data = _read_json(HISTORY_FILE, {})
         cur: list[dict] = list(data.get(key) or [])
+        prev = next((x for x in cur if x.get("id") == item_id or x.get("url") == url), None)
+        prev_title = str((prev or {}).get("title") or "").strip()
+        final_title = (
+            prev_title
+            if (is_placeholder_title and prev_title and prev_title not in ("Video", "Đang lấy thông tin…"))
+            else (raw_title or prev_title or "Video")
+        )[:180]
+        final_title_tr = (
+            (str(entry.get("title_tr")).strip()[:220] or None)
+            if entry.get("title_tr")
+            else (prev or {}).get("title_tr")
+        )
+        final_ext = (
+            raw_ext
+            if (raw_ext and raw_ext != "Web")
+            else (str((prev or {}).get("extractor") or raw_ext or "Web"))
+        )[:40]
+        incoming_time = float(entry.get("last_time") or 0)
+        prev_time = float((prev or {}).get("last_time") or 0)
+        clean = {
+            "id": item_id,
+            "job_id": str(entry.get("job_id") or item_id),
+            "url": url,
+            "title": final_title,
+            "title_tr": final_title_tr,
+            "thumbnail": entry.get("thumbnail") or (prev or {}).get("thumbnail") or None,
+            "extractor": final_ext,
+            "language": entry.get("language") or (prev or {}).get("language") or None,
+            "target_lang": str(entry.get("target_lang") or (prev or {}).get("target_lang") or "vi")[:12],
+            "duration": entry.get("duration") or (prev or {}).get("duration"),
+            "published_duration": max(float(entry.get("published_duration") or 0), float((prev or {}).get("published_duration") or 0)),
+            "last_time": incoming_time if incoming_time > 0.5 else prev_time,
+            "cue_count": max(int(entry.get("cue_count") or 0), int((prev or {}).get("cue_count") or 0)),
+            "updated_at": float(entry.get("updated_at") or time.time()),
+        }
         cur = [x for x in cur if x.get("id") != item_id and x.get("url") != url]
         cur.insert(0, clean)
         data[key] = cur[:80]

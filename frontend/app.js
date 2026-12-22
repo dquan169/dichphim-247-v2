@@ -1454,7 +1454,14 @@
   let job = null, cues = [], hls = null, pollTimer = null, started = false, lastCueKey = null, activeIdx = -1;
   let lastStatus = null;
   let pendingSeekTime = 0;         // mốc cần tua tới theo thời gian cục bộ của player (giây)
+  let pendingResumeOrigTarget = 0; // mốc thời gian gốc (s) để tự bù nếu backend hạ time_offset về 0
   let pendingResumePaused = false; // true = mở lại xong tua đúng mốc cũ rồi DỪNG YÊN (không tự phát)
+  let userExplicitlyPaused = false;// true CHỈ khi người dùng tự bấm tạm dừng (không nhầm khi buffering/ended/iOS background)
+  let lastPlayingAt = 0;           // thời điểm gần nhất video thực sự đang phát mượt
+  let jobFallbackInfo = null;      // giữ tên phim/ảnh bìa/nguồn cũ khi nối tiếp phiên (tránh nháy "Đang lấy thông tin…")
+  let programmaticSeekUntil = 0;   // phân biệt tua tự động của app vs người dùng kéo thanh tua
+  let lastVideoEvictReloadAt = 0;  // chống gọi el.video.load() 2 lần liên tiếp khi quay lại từ app khác trên iPhone
+  let lostWaitDebounceTimer = null;// trì hoãn kiểm tra hết đệm khi serverSessionLost
   let lastKnownPlayerTime = 0;     // mốc giây cục bộ mới nhất đã xác nhận (chống iOS reset về 0 ở nền)
   let waitingForBuffer = false;    // true = video đang tự tạm dừng chờ AI dịch xong đoạn kế tiếp
   let internalBufferPause = false; // phân biệt pause tự động chờ dịch vs người dùng bấm dừng thủ công
@@ -1485,10 +1492,47 @@
 
   let previewAudio = null, previewBtnActive = null;
 
-  // Giữ nguyên đoạn đầu video (00:00) nếu đang ở 120 giây đầu; nếu xa hơn (>120s) thì chừa đệm lùi 30s và hiện nút «Xem lại từ đầu»
+  // Khi tự nối tiếp giữa chừng: chỉ lùi nhẹ 2 giây so với mốc đang xem để phân đoạn ĐẦU TIÊN (8s)
+  // bao trùm ngay mốc hiện tại với ~6s phát mượt tức thì (không dịch lại từ đầu, không nhảy cóc nhiều lần!)
   function computeSafeResumeStartAt(origTime) {
     const t = Math.max(0, Number(origTime || 0));
-    return t > 120 ? Math.max(0, t - 30) : 0;
+    return t > 12 ? Math.max(0, Math.floor(t - 2)) : 0;
+  }
+
+  function isActivelyWatchingNow() {
+    if (userExplicitlyPaused) return false;
+    if (isPlayerPlaying() || waitingForBuffer) return true;
+    return lastPlayingAt > 0 && (Date.now() - lastPlayingAt) < 15000;
+  }
+
+  function recoverIosEvictedVideoIfNeeded() {
+    if (!job || !started || isYtMode() || lastKnownPlayerTime <= 1.2) return false;
+    if (isPlayerPlaying()) return false;
+    const now = Date.now();
+    if (now - lastVideoEvictReloadAt < 3000) return false;
+    const curNow = Number(el.video.currentTime) || 0;
+    const evicted = el.video.readyState === 0 || (curNow < 1.0 && lastKnownPlayerTime > 2.5 && el.video.paused);
+    if (!evicted) return false;
+    lastVideoEvictReloadAt = now;
+    if (serverSessionLost) {
+      resumeLostServerSession(null, { force: false });
+      return true;
+    }
+    pendingSeekTime = lastKnownPlayerTime;
+    pendingResumeOrigTarget = getJobTimeOffset(job) + lastKnownPlayerTime;
+    if (userExplicitlyPaused || pendingResumePaused) pendingResumePaused = true;
+    if (el.video.readyState === 0) {
+      if (usingNativeHls) {
+        el.video.src = api(job.playlist);
+        el.video.load();
+      } else if (hls) {
+        try { hls.startLoad(lastKnownPlayerTime); } catch { /* ignore */ }
+        applyPendingSeekIfReady();
+      }
+    } else {
+      applyPendingSeekIfReady();
+    }
+    return true;
   }
 
   function setBufferWait(on, msg) {
@@ -1884,15 +1928,20 @@
     const pubOrigDur = getOriginalPublishedDuration(job);
     const info = job.info || {};
     const existing = findHistoryEntry(job.id, job.url);
-    const resolvedTitle = info.title && info.title !== "Đang lấy thông tin…" ? info.title : (existing?.title || info.title || job.url);
+    const fbTitle = jobFallbackInfo && jobFallbackInfo.title && jobFallbackInfo.title !== "Đang lấy thông tin…" ? jobFallbackInfo.title : "";
+    const resolvedTitle = (info.title && info.title !== "Đang lấy thông tin…") ? info.title : (fbTitle || existing?.title || info.title || job.url);
     const targetLang = (job.options && job.options.target_lang) || settings.target_lang || "vi";
-    const resolvedTitleTr = getCachedTitleTr(resolvedTitle, targetLang, info.title_tr || existing?.title_tr || null);
+    const resolvedTitleTr = getCachedTitleTr(resolvedTitle, targetLang, info.title_tr || jobFallbackInfo?.title_tr || existing?.title_tr || null);
     const prevSnap = loadActiveJobSnapshot();
     const isSameJob = prevSnap && prevSnap.id === job.id;
     const effectiveLastTime = origTime > 0.5
       ? origTime
       : (isSameJob && Number(prevSnap.last_time || 0) > 0.5 ? Number(prevSnap.last_time) : 0);
-    const wasPaused = Boolean(pendingResumePaused || (started && !isPlayerPlaying() && !waitingForBuffer));
+    const wasPaused = Boolean(
+      pendingResumePaused
+      || userExplicitlyPaused
+      || (started && !isActivelyWatchingNow())
+    );
     const effectiveRef = job.referer || job.options?.referer || (isSameJob ? prevSnap.referer : null) || null;
     const savedOpts = job.options ? { ...job.options, ...(effectiveRef ? { referer: effectiveRef } : {}) } : (effectiveRef ? { referer: effectiveRef } : null);
     const entry = {
@@ -1902,8 +1951,8 @@
       referer: effectiveRef,
       title: resolvedTitle,
       title_tr: resolvedTitleTr || null,
-      thumbnail: info.thumbnail || existing?.thumbnail || null,
-      extractor: info.extractor || existing?.extractor || "Web",
+      thumbnail: info.thumbnail || jobFallbackInfo?.thumbnail || existing?.thumbnail || null,
+      extractor: (info.extractor && info.extractor !== "Web") ? info.extractor : (jobFallbackInfo?.extractor || existing?.extractor || "Web"),
       language: job.language || null,
       target_lang: targetLang,
       duration: info.duration || null,
@@ -4866,7 +4915,16 @@
       if (!res.ok) throw new Error(data.detail || "Không tạo được phiên dịch");
       backendOnline = true;
       el.notice.hidden = true;
-      openJob(data, { resumeTime, startPaused });
+      openJob(data, {
+        resumeTime,
+        startPaused,
+        fallbackInfo: {
+          title: opts.title || pendingSnap.title || "",
+          title_tr: opts.title_tr || pendingSnap.title_tr || null,
+          thumbnail: opts.thumbnail || pendingSnap.thumbnail || null,
+          extractor: opts.extractor || pendingSnap.extractor || null,
+        },
+      });
     } catch (err) {
       const msg = err && /Failed to fetch|NetworkError|Load failed|HTTP 5\d\d/i.test(String(err.message || err))
         ? "Máy chủ xử lý video AI đang khởi động lại, vui lòng đợi 5–10 giây rồi bấm Thử lại (trạng thái video vẫn được giữ nguyên)."
@@ -4887,7 +4945,7 @@
     }
   }
 
-  function openJob(data, { resumeTime = 0, startPaused = false } = {}) {
+  function openJob(data, { resumeTime = 0, startPaused = false, fallbackInfo = null } = {}) {
     clearTimeout(pollTimer);
     pollSeq++;
     pollStartedAt = 0;
@@ -4898,6 +4956,27 @@
     recoveryItem = null;
     autoResumeAttempts = 0;
     lastPersistedPubDur = -1;
+
+    // Giữ nguyên tên phim / ảnh bìa / nguồn gốc khi đang nối tiếp phiên để không nháy về "Đang lấy thông tin…"
+    const prevHist = findHistoryEntry(data.id, data.url);
+    const isRealTitle = (t) => Boolean(t && t !== "Đang lấy thông tin…" && t !== "Video" && t !== data.url);
+    const mergedFbTitle = (fallbackInfo && isRealTitle(fallbackInfo.title))
+      ? fallbackInfo.title
+      : ((prevHist && isRealTitle(prevHist.title)) ? prevHist.title : "");
+    jobFallbackInfo = {
+      title: mergedFbTitle || "",
+      title_tr: (fallbackInfo && fallbackInfo.title_tr) || prevHist?.title_tr || null,
+      thumbnail: (fallbackInfo && fallbackInfo.thumbnail) || prevHist?.thumbnail || null,
+      extractor: (fallbackInfo && fallbackInfo.extractor && fallbackInfo.extractor !== "Web")
+        ? fallbackInfo.extractor
+        : ((prevHist && prevHist.extractor && prevHist.extractor !== "Web") ? prevHist.extractor : null),
+    };
+    if (!data.info || typeof data.info !== "object") data.info = {};
+    if (!isRealTitle(data.info.title) && jobFallbackInfo.title) data.info.title = jobFallbackInfo.title;
+    if (!data.info.title_tr && jobFallbackInfo.title_tr) data.info.title_tr = jobFallbackInfo.title_tr;
+    if (!data.info.thumbnail && jobFallbackInfo.thumbnail) data.info.thumbnail = jobFallbackInfo.thumbnail;
+    if ((!data.info.extractor || data.info.extractor === "Web") && jobFallbackInfo.extractor) data.info.extractor = jobFallbackInfo.extractor;
+
     job = data; cues = []; displayCues = []; seenCueKeys = new Set(); started = false; activeIdx = -1; lastStatus = null;
     el.statDone.textContent = "0:00";
     el.statSpeed.textContent = "–";
@@ -4906,7 +4985,9 @@
     const origTarget = Math.max(0, Number(resumeTime || 0));
     const localTarget = data.player_mode === "youtube" ? origTarget : Math.max(0, origTarget - jobOffset);
     pendingSeekTime = localTarget > 0.8 ? localTarget : 0;
+    pendingResumeOrigTarget = origTarget > 0.8 ? origTarget : 0;
     pendingResumePaused = Boolean(startPaused);
+    userExplicitlyPaused = Boolean(startPaused);
     lastKnownPlayerTime = localTarget;
     pollInFlight = false;
     dubMuted = false; origSpeechMuted = false; origMuted = false;
@@ -4920,7 +5001,9 @@
     document.body.classList.add("is-watching");
     syncFxLoopState();
     el.hero.hidden = true; el.watch.hidden = false; el.newBtn.hidden = false;
-    el.transcript.innerHTML = '<li class="empty">Lời thoại sẽ xuất hiện ở đây khi các đoạn đầu tiên được dịch xong.</li>';
+    el.transcript.innerHTML = jobOffset > 2
+      ? `<li class="empty">Đang nối tiếp lời thoại từ mốc ${fmt(origTarget || jobOffset)}…</li>`
+      : '<li class="empty">Lời thoại sẽ xuất hiện ở đây khi các đoạn đầu tiên được dịch xong.</li>';
     el.logs.innerHTML = "";
     el.stop.disabled = false; el.stop.textContent = "Tạm dừng dịch"; el.stop.className = "btn btn-ghost btn-danger";
     updateDownloadLink();
@@ -4933,8 +5016,13 @@
         : (jobOffset > 2 ? `Đang tiếp tục dịch từ ${fmt(origTarget || jobOffset)}…` : "Đang lấy link video…"),
       detail: isLocal
         ? "Đang tách đoạn âm thanh và hình ảnh từ tệp của bạn"
-        : (jobOffset > 2 ? "Sẽ dừng sẵn đúng mốc bạn đang xem sau vài giây" : "Đang kết nối tới nền tảng"),
+        : (jobOffset > 2
+            ? (pendingResumePaused
+                ? "Không dịch lại từ đầu — sẽ dừng sẵn đúng mốc bạn đang xem sau vài giây"
+                : "Không dịch lại từ đầu — sẽ tự phát tiếp đúng mốc bạn đang xem sau vài giây")
+            : "Đang kết nối tới nền tảng"),
       progress: null,
+      thumb: data.info?.thumbnail || jobFallbackInfo?.thumbnail || undefined,
     });
     update(data);
     persistActiveJob(true);
@@ -5000,19 +5088,25 @@
       isSameJobSnap ? Number(prevSnap.last_time || 0) : 0
     );
     const wasPaused = Boolean(
-      pendingResumePaused
-      || (started && !isPlayerPlaying() && !waitingForBuffer)
-      || (isSameJobSnap && prevSnap.was_paused && !started)
+      !isActivelyWatchingNow()
+      && (pendingResumePaused || userExplicitlyPaused || (isSameJobSnap && prevSnap.was_paused && !started))
     );
+    const bestTitle = (job.info?.title && job.info.title !== "Đang lấy thông tin…")
+      ? job.info.title
+      : ((jobFallbackInfo?.title && jobFallbackInfo.title !== "Đang lấy thông tin…")
+          ? jobFallbackInfo.title
+          : (prevSnap?.title || job.url));
     const snap = {
       ...(prevSnap || {}),
       id: job.id,
       job_id: job.id,
       url: job.url,
-      title: job.info?.title || job.url,
-      title_tr: job.info?.title_tr || null,
-      thumbnail: job.info?.thumbnail || null,
-      extractor: job.info?.extractor || "Web",
+      title: bestTitle,
+      title_tr: job.info?.title_tr || jobFallbackInfo?.title_tr || prevSnap?.title_tr || null,
+      thumbnail: job.info?.thumbnail || jobFallbackInfo?.thumbnail || prevSnap?.thumbnail || null,
+      extractor: (job.info?.extractor && job.info.extractor !== "Web")
+        ? job.info.extractor
+        : (jobFallbackInfo?.extractor || prevSnap?.extractor || "Web"),
       target_lang: job.options?.target_lang || settings.target_lang || "vi",
       last_time: Number(origTime.toFixed(1)),
       time_offset: getJobTimeOffset(job),
@@ -5035,7 +5129,16 @@
           : matched;
         if (mySeq !== null && mySeq !== pollSeq) return;
         serverSessionLost = false;
-        openJob(readyJob, { resumeTime: origTime, startPaused: wasPaused });
+        openJob(readyJob, {
+          resumeTime: origTime,
+          startPaused: wasPaused,
+          fallbackInfo: {
+            title: snap.title,
+            title_tr: snap.title_tr,
+            thumbnail: snap.thumbnail,
+            extractor: snap.extractor,
+          },
+        });
         return;
       }
     }
@@ -5052,7 +5155,9 @@
           ? `Đang nối tiếp đúng đoạn ${fmt(origTime)}…`
           : "Máy chủ vừa khởi động lại — đang tự dịch tiếp…",
         startAt > 0
-          ? "Hệ thống đang dịch tiếp từ đúng đoạn bạn xem (có nút «Xem lại từ đầu» ngay dưới video)."
+          ? (wasPaused
+              ? "Không dịch lại từ đầu — sẽ dừng sẵn đúng mốc bạn đang xem sau vài giây."
+              : "Không dịch lại từ đầu — sẽ tự phát tiếp đúng mốc bạn đang xem sau vài giây.")
           : "Giữ nguyên đoạn đầu video và tự tua lại đúng vị trí bạn đang xem."
       );
       createJob(snap.url, {
@@ -5097,17 +5202,23 @@
           if (isHfStaticHost()) resolveApiBase(true).catch(() => {});
         } else {
           consecutiveReal404++;
-          // Xác nhận 3 lần 404 JSON liên tiếp (~5.4s) từ backend trước khi kết luận máy chủ đã khởi động lại
-          if (consecutiveReal404 < 3) {
+          // Xác nhận 4 lần 404 JSON liên tiếp (~7.2s) từ backend trước khi kết luận máy chủ đã khởi động lại
+          if (consecutiveReal404 < 4) {
             hadTransientErr = true;
           } else {
             consecutiveReal404 = 0;
-            // Nếu người dùng ĐANG XEM phần video & âm thanh nền gốc đã nạp sẵn trong bộ đệm trình duyệt (>2.5s đệm):
-            // KHÔNG ĐƯỢC phá ngang trình phát đẩy về "Đang lấy link video…" — cứ cho xem hết đoạn đệm có đủ tiếng rồi mới tự nối tiếp đúng mốc!
+            // Nếu người dùng ĐANG XEM phần video đã nạp sẵn trong bộ đệm trình duyệt (hoặc AVPlayer iOS đang phát mượt readyState >= 3):
+            // TUYỆT ĐỐI KHÔNG cắt ngang trình phát — cứ cho xem hết đoạn đệm rồi mới tự nối tiếp đúng mốc!
             const ahead = started
               ? Math.min(getBufferedAhead(), getPlayableBgAhead())
               : 0;
-            if (started && ahead > 2.5) {
+            const keepPlayingLocal = Boolean(
+              started
+              && !isYtMode()
+              && !el.video.ended
+              && (ahead > 1.5 || (isPlayerPlaying() && el.video.readyState >= 3))
+            );
+            if (keepPlayingLocal) {
               serverSessionLost = true;
               persistActiveJob(false);
               job.status = "stopped";
@@ -5178,7 +5289,34 @@
     const prevTitle = job.info && job.info.title;
     const prevTitleTr = job.info && job.info.title_tr;
     const prevMode = job.player_mode;
+    const prevOffset = getJobTimeOffset(job);
+
+    // Giữ thông tin phim dự phòng (tên, ảnh bìa, nguồn) trong lúc backend còn resolving, và cập nhật khi có tên thật!
+    if (!d.info || typeof d.info !== "object") d.info = {};
+    if (jobFallbackInfo) {
+      const dHasRealTitle = Boolean(d.info.title && d.info.title !== "Đang lấy thông tin…" && d.info.title !== "Video");
+      if (dHasRealTitle) {
+        jobFallbackInfo.title = d.info.title;
+        if (d.info.title_tr) jobFallbackInfo.title_tr = d.info.title_tr;
+      } else if (jobFallbackInfo.title) {
+        d.info.title = jobFallbackInfo.title;
+        if (!d.info.title_tr && jobFallbackInfo.title_tr) d.info.title_tr = jobFallbackInfo.title_tr;
+      }
+      if (d.info.thumbnail) jobFallbackInfo.thumbnail = d.info.thumbnail;
+      else if (jobFallbackInfo.thumbnail) d.info.thumbnail = jobFallbackInfo.thumbnail;
+      if (d.info.extractor && d.info.extractor !== "Web") jobFallbackInfo.extractor = d.info.extractor;
+      else if (jobFallbackInfo.extractor) d.info.extractor = jobFallbackInfo.extractor;
+    }
+
     job = d;
+
+    // Nếu backend không tua trực tiếp được và hạ time_offset về 0 → tự điều chỉnh lại pendingSeekTime để vẫn tua đúng mốc gốc!
+    const newOffset = getJobTimeOffset(d);
+    if (pendingResumeOrigTarget > 0.8 && Math.abs(newOffset - prevOffset) > 1.5 && d.player_mode !== "youtube") {
+      const nextLocal = Math.max(0, pendingResumeOrigTarget - newOffset);
+      pendingSeekTime = nextLocal > 0.8 ? nextLocal : 0;
+    }
+
     if (d.player_mode === "youtube" && prevMode !== "youtube" && d.options && d.options.voice !== "off" && jobOrigOverride === null) {
       jobOrigOverride = Math.min(Number(settings.orig_vol), 25);
       renderVolumeUi();
@@ -5305,8 +5443,13 @@
             : (jobOff > 2 ? `Đang nối tiếp dịch từ ${fmt(getEffectiveOriginalTime() || jobOff)}…` : "Đang lấy link video…"),
           detail: isLocal
             ? "Đang tách đoạn từ tệp của bạn"
-            : (jobOff > 2 ? "Không dịch lại từ đầu — sẽ dừng sẵn đúng mốc bạn đang xem sau vài giây" : "Đang kết nối tới nền tảng gốc"),
+            : (jobOff > 2
+                ? (pendingResumePaused
+                    ? "Không dịch lại từ đầu — sẽ dừng sẵn đúng mốc bạn đang xem sau vài giây"
+                    : "Không dịch lại từ đầu — sẽ tự phát tiếp đúng mốc bạn đang xem sau vài giây")
+                : "Đang kết nối tới nền tảng gốc"),
           progress: null,
+          thumb: info.thumbnail || jobFallbackInfo?.thumbnail || undefined,
         });
       } else if (d.status === "paused") {
         setStatus({
@@ -5318,7 +5461,7 @@
         const total = d.segments_total ? `/${d.segments_total}` : "";
         const wantPauseMsg = pendingResumePaused && getEffectiveOriginalTime() > 2
           ? `Video sẽ dừng sẵn đúng mốc ${fmt(getEffectiveOriginalTime())} ngay khi ${Math.min(NEED_SEGMENTS, d.segments_total || NEED_SEGMENTS)} đoạn đầu sẵn sàng.`
-          : `Video sẽ sẵn sàng ngay khi ${Math.min(NEED_SEGMENTS, d.segments_total || NEED_SEGMENTS)} đoạn đầu hoàn tất.`;
+          : `Video sẽ tự phát tiếp ngay khi ${Math.min(NEED_SEGMENTS, d.segments_total || NEED_SEGMENTS)} đoạn đầu hoàn tất.`;
         setStatus({
           title: d.player_mode === "youtube"
             ? "Đang dịch trực tiếp YouTube bằng Gemini AI…"
@@ -5332,7 +5475,7 @@
                 (d.published + 0.28 * Math.min(3, Math.max(0, d.segments_received - d.published)) + (d.segments_done > d.published ? 0.12 : 0)) / NEED_SEGMENTS
               )
             : null,
-          thumb: info.thumbnail,
+          thumb: info.thumbnail || jobFallbackInfo?.thumbnail || undefined,
         });
       } else if (d.published === 0) {
         setStatus({ title: "Không nhận được nội dung", detail: "Luồng video kết thúc trước khi có đoạn nào được xử lý.", error: true, retry: !isLocal, showUpload: isLocal, showHome: true });
@@ -5815,6 +5958,7 @@
 
     const waitingMore = pendingSeekTime > avail + 1.0 && ["resolving", "processing"].includes(job.status);
     const target = Math.min(pendingSeekTime, avail);
+    programmaticSeekUntil = Date.now() + 900;
     try {
       el.video.currentTime = target;
     } catch {
@@ -5829,6 +5973,7 @@
     lastKnownPlayerTime = actual;
     if (!waitingMore) {
       pendingSeekTime = 0;
+      pendingResumeOrigTarget = 0;
     }
     if (pendingResumePaused) {
       el.video.pause();
@@ -5853,7 +5998,7 @@
         ? `Chạm «Xem tiếp từ ${fmt(origAt)}» để phát tiếp đúng đoạn đã dừng (hệ thống vẫn đang dịch nối tiếp).`
         : "Chạm «Bắt đầu xem» để phát video cùng phụ đề và thuyết minh tiếng Việt.",
       play: true,
-      thumb: job && job.info && job.info.thumbnail,
+      thumb: (job && job.info && job.info.thumbnail) || (jobFallbackInfo && jobFallbackInfo.thumbnail) || undefined,
     });
   }
 
@@ -5889,6 +6034,7 @@
     const startSec = pendingSeekTime > 0.8 ? Math.floor(pendingSeekTime) : 0;
     const shouldStayPaused = pendingResumePaused;
     pendingSeekTime = 0;
+    pendingResumeOrigTarget = 0;
     lastKnownPlayerTime = startSec;
 
     // Gắn rõ referrerpolicy="strict-origin-when-cross-origin" để tránh lỗi YouTube Error 153 trên mọi trình duyệt
@@ -5933,6 +6079,8 @@
             const st = ev.data;
             if (st === YT.PlayerState.PLAYING) {
               ytPlaying = true;
+              userExplicitlyPaused = false;
+              lastPlayingAt = Date.now();
               pendingResumePaused = false;
               setBufferWait(false);
               hideStatus();
@@ -5948,6 +6096,7 @@
               syncWatchingClass();
               updateAudioUnlockBanner();
               if (st === YT.PlayerState.PAUSED || st === YT.PlayerState.ENDED) {
+                if (st === YT.PlayerState.PAUSED && !internalBufferPause) userExplicitlyPaused = true;
                 if (!internalBufferPause) setBufferWait(false);
                 persistActiveJob(true);
               }
@@ -6202,6 +6351,8 @@
 
   // Bắt ngay thao tác bấm Play trên trình phát gốc (đặc biệt sau khi để lâu quay lại trên iPhone/Safari)
   el.video.addEventListener("play", () => {
+    userExplicitlyPaused = false;
+    lastPlayingAt = Date.now();
     if (!el.video.muted && userNativeMuted) userNativeMuted = false;
     ensureAudioContext(true);
     resumeAudioContext(true);
@@ -6211,6 +6362,9 @@
 
   el.video.addEventListener("playing", () => {
     clearTimeout(playerReadyTimer);
+    clearTimeout(lostWaitDebounceTimer);
+    userExplicitlyPaused = false;
+    lastPlayingAt = Date.now();
     if (pendingSeekTime > 0.8) {
       applyPendingSeekIfReady();
     }
@@ -6238,6 +6392,10 @@
   el.video.addEventListener("pause", () => {
     stopStemNodes();
     if (!internalBufferPause) {
+      // Chỉ đánh dấu người dùng tự bấm tạm dừng khi video thực sự đang có khung hình và chưa hết đệm/mất phiên
+      if (!el.video.ended && !serverSessionLost && !pendingResumePaused && el.video.readyState >= 2) {
+        userExplicitlyPaused = true;
+      }
       // Người dùng bấm dừng thủ công → không tự phát lại
       setBufferWait(false);
     }
@@ -6250,6 +6408,11 @@
   el.video.addEventListener("seeking", () => {
     stopStemNodes();
     revealControls(3600);
+    // Nếu người dùng chủ động kéo thanh tua → huỷ mốc tua tự động cũ để không bị giật ngược lại!
+    if (Date.now() > programmaticSeekUntil && pendingSeekTime > 0.8) {
+      pendingSeekTime = 0;
+      pendingResumeOrigTarget = 0;
+    }
     // Nếu người dùng chủ động tua lùi lại phần đã dịch xong → thoát chờ đệm ngay lập tức để xem mượt!
     if (waitingForBuffer && job && (Number(job.published_duration || 0) - getPlayerTime()) >= 1.8) {
       setBufferWait(false);
@@ -6291,12 +6454,15 @@
     }
     if (usingNativeHls && el.video.src) {
       // Tự thử nạp lại luồng HLS 1 lần nếu Safari vừa gặp lỗi tạm thời (giữ nguyên mốc & trạng thái dừng)
-      const wasPaused = Boolean(el.video.paused || pendingResumePaused);
+      const wasPaused = Boolean(userExplicitlyPaused || pendingResumePaused);
       if (!el.video.dataset.retried) {
         el.video.dataset.retried = "1";
         setTimeout(() => {
           if (!job || !started) return;
-          if (lastKnownPlayerTime > 1.2 && pendingSeekTime <= 0.8) pendingSeekTime = lastKnownPlayerTime;
+          if (lastKnownPlayerTime > 1.2 && pendingSeekTime <= 0.8) {
+            pendingSeekTime = lastKnownPlayerTime;
+            pendingResumeOrigTarget = getJobTimeOffset(job) + lastKnownPlayerTime;
+          }
           if (wasPaused) pendingResumePaused = true;
           el.video.src = api(job.playlist);
           el.video.load();
@@ -6311,6 +6477,9 @@
     if (pendingSeekTime <= 0.8 && el.video.readyState >= 2 && (el.video.currentTime > 0.5 || !el.video.paused)) {
       lastKnownPlayerTime = el.video.currentTime;
     }
+    if (!el.video.paused && !el.video.ended && el.video.readyState >= 2) {
+      lastPlayingAt = Date.now();
+    }
     if (!el.video.paused && el.video.readyState >= 2 && el.playBtn.hidden && !el.status.classList.contains("error")) {
       hideStatus();
     }
@@ -6320,7 +6489,14 @@
     stopStemNodes();
     if (!job || !started || isYtMode()) return;
     if (serverSessionLost) {
-      if (getBufferedAhead() < 1.5) resumeLostServerSession(null, { force: false });
+      if (getBufferedAhead() < 0.8 && el.video.readyState < 3) {
+        clearTimeout(lostWaitDebounceTimer);
+        lostWaitDebounceTimer = setTimeout(() => {
+          if (job && started && serverSessionLost && !isPlayerPlaying() && el.video.readyState < 3 && getBufferedAhead() < 0.8) {
+            resumeLostServerSession(null, { force: false });
+          }
+        }, 1200);
+      }
       return;
     }
     const ahead = Number(job.published_duration || 0) - el.video.currentTime;
@@ -6356,29 +6532,8 @@
         if (awayMs > 5000) {
           stopStemNodes();
         }
-        // Nếu iOS giải phóng bộ nhớ video ở nền khiến currentTime tụt về 0 hoặc readyState=0 → tự khôi phục đúng đoạn đang dừng!
-        if (job && started && !isYtMode() && lastKnownPlayerTime > 2.0) {
-          const curNow = Number(el.video.currentTime) || 0;
-          if (el.video.readyState === 0 || (curNow < 1.0 && lastKnownPlayerTime > 3.0)) {
-            if (serverSessionLost) {
-              resumeLostServerSession(null, { force: false });
-            } else {
-              pendingSeekTime = lastKnownPlayerTime;
-              pendingResumePaused = Boolean(el.video.paused && !waitingForBuffer);
-              if (el.video.readyState === 0) {
-                if (usingNativeHls) {
-                  el.video.src = api(job.playlist);
-                  el.video.load();
-                } else if (hls) {
-                  try { hls.startLoad(lastKnownPlayerTime); } catch { /* ignore */ }
-                  applyPendingSeekIfReady();
-                }
-              } else {
-                applyPendingSeekIfReady();
-              }
-            }
-          }
-        }
+        // Nếu iOS giải phóng bộ nhớ video ở nền khiến currentTime tụt về 0 hoặc readyState=0 → tự khôi phục đúng đoạn (qua hàm chống lặp load()!)
+        recoverIosEvictedVideoIfNeeded();
         if (job && started) {
           ensureAudioContext(false);
           if (isPlayerPlaying()) {
@@ -6431,11 +6586,16 @@
   function resetPlayer() {
     clearTimeout(playerReadyTimer);
     clearTimeout(voiceDebounceTimer);
+    clearTimeout(lostWaitDebounceTimer);
     voiceReqSeq++;
     if (typeof stopPlaybackLoop === "function") stopPlaybackLoop();
     stopStemNodes();
     setBufferWait(false);
     pendingResumePaused = false;
+    pendingResumeOrigTarget = 0;
+    userExplicitlyPaused = false;
+    lastPlayingAt = 0;
+    programmaticSeekUntil = 0;
     lastKnownPlayerTime = 0;
     voiceBuffers.clear();
     voiceBufferKeys.clear();
@@ -6480,7 +6640,7 @@
     if (job) persistActiveJob(true);
     clearActiveJobSnapshot();
     if (job && ["resolving", "processing", "paused"].includes(job.status)) fetch(api(`/api/jobs/${job.id}/stop`), { method: "POST" }).catch(() => {});
-    job = null; recoveryItem = null; resetPlayer();
+    job = null; recoveryItem = null; jobFallbackInfo = null; resetPlayer();
     history.replaceState(null, "", location.pathname);
     document.body.classList.remove("is-watching");
     const copy = THEME_COPY[settings.theme] || THEME_COPY[getDefaultThemeName()];
@@ -7081,9 +7241,9 @@
     if (t > 0.2 && pendingSeekTime <= 0.8) lastKnownPlayerTime = t;
 
     // Nếu phiên server cũ đã mất trong khi người dùng đang xem nốt đoạn đệm cục bộ:
-    // chỉ tự nối tiếp dịch đúng mốc khi đã xem gần chạm mép bộ đệm (<1.0s)!
+    // chỉ tự nối tiếp dịch đúng mốc khi thực sự chạm sát mép hết đệm (<0.45s và không còn readyState >= 3)!
     if (isPlayerPlaying() && serverSessionLost && !isYtMode()) {
-      if (getBufferedAhead() < 1.0 && t > 1.0) {
+      if (getBufferedAhead() < 0.45 && el.video.readyState < 3 && t > 1.0) {
         resumeLostServerSession(null, { force: false });
         return;
       }
@@ -7555,24 +7715,10 @@
     lastAwayMs = 0;
     hiddenSinceAt = 0;
 
-    // Khi quay lại từ app khác (FB/Zalo...) mà iOS vừa thu hồi bộ đệm <video> khiến vị trí tụt về 0: tự khôi phục đúng mốc đã dừng!
+    // Khi quay lại từ app khác (FB/Zalo...) mà iOS vừa thu hồi bộ đệm <video> khiến vị trí tụt về 0: tự khôi phục đúng mốc (chống gọi load() 2 lần!)
     if (job && started && !isYtMode()) {
-      const evicted = el.video.readyState === 0 || (lastKnownPlayerTime > 2.5 && el.video.currentTime < 1.0 && el.video.paused);
-      if (evicted && lastKnownPlayerTime > 1.2) {
-        if (serverSessionLost) {
-          resumeLostServerSession(null, { force: false });
-          return;
-        }
-        pendingSeekTime = lastKnownPlayerTime;
-        if (el.video.paused) pendingResumePaused = true;
-        if (usingNativeHls) {
-          el.video.src = api(job.playlist);
-          el.video.load();
-        } else if (hls) {
-          try { hls.startLoad(lastKnownPlayerTime); } catch { /* ignore */ }
-          applyPendingSeekIfReady();
-        }
-      } else if (pendingSeekTime > 0.8) {
+      if (recoverIosEvictedVideoIfNeeded()) return;
+      if (pendingSeekTime > 0.8) {
         applyPendingSeekIfReady();
       }
     }
@@ -7621,9 +7767,8 @@
         } catch { /* bỏ qua lỗi mạng nhất thời */ }
       } else if (!job && !el.watch.hidden && recoveryItem) {
         restoreSessionOnBoot();
-      } else if (!job && el.watch.hidden) {
-        const snap = loadActiveJobSnapshot();
-        if (snap && snap.id && snap.url) restoreSessionOnBoot();
+      } else if (!job && el.watch.hidden && /job=[a-f0-9]{10}/.test(location.hash || "")) {
+        restoreSessionOnBoot();
       }
     });
   }
