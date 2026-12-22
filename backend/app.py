@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth_store, config, media, separation, translator, tts
+from . import auth_store, config, daily_samples, media, separation, translator, tts
 from .pipeline import Job, JobOptions
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -997,6 +997,37 @@ async def scan_web_videos(body: ScanWebRequest, request: Request):
         log.warning("scan_web_videos failed for %s: %s", url[:120], e)
         raise HTTPException(502, f"Không thể quét trang web nguồn lúc này: {str(e)[:200]}") from e
     return data
+
+
+@app.get("/api/samples/daily")
+async def api_daily_samples():
+    """Trả về 6 video mẫu (2 Bilibili · 2 YouTube · 2 Douyin) tự động làm mới mỗi ngày lúc 00:00 giờ Việt Nam."""
+    data = await daily_samples.get_daily_samples()
+    return JSONResponse(
+        content=data,
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
+@app.get("/api/samples/thumb/{day_key}/{slot}")
+async def api_daily_sample_thumb(day_key: str, slot: int):
+    """Phục vụ ảnh bìa đã tải đệm của video mẫu trong ngày (chống lỗi 403 Referer Bilibili & hết hạn link ảnh Douyin)."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day_key) or not (0 <= slot < 12):
+        raise HTTPException(404, "Không tìm thấy ảnh bìa.")
+    hit = daily_samples.get_cached_thumb(day_key, slot)
+    if hit is None:
+        today = daily_samples.vietnam_day_info()["day_key"]
+        if day_key == today:
+            await daily_samples.get_daily_samples()
+            hit = daily_samples.get_cached_thumb(day_key, slot)
+    if hit is None:
+        raise HTTPException(404, "Ảnh bìa đã hết hạn.")
+    raw, mime = hit
+    return Response(
+        content=raw,
+        media_type=mime,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @app.post("/api/jobs")

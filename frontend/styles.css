@@ -720,12 +720,28 @@ main { position: relative; z-index: 5; flex: 1; width: 100%; max-width: 1440px; 
   text-align: left;
 }
 .samples-head {
-  display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px;
   margin-bottom: 10px; padding: 0 2px;
+}
+.samples-head-left {
+  display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;
 }
 .samples-label {
   font-size: 12.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
   color: var(--text-2);
+}
+.samples-daily-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 8px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 650; letter-spacing: .01em;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent) inset;
+}
+.samples-daily-badge i {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
 }
 .samples-hint {
   font-size: 11.5px; color: var(--text-3); font-weight: 500;
@@ -2519,6 +2535,11 @@ html[data-theme="tet2027"] .sample-card:hover {
   background:
     linear-gradient(180deg, hsl(353 68% 21% / .94), hsl(352 60% 13% / .96));
   box-shadow: 0 0 0 1px hsl(44 100% 66% / .62) inset, 0 14px 28px -14px hsl(353 92% 38% / .7);
+}
+html[data-theme="tet2027"] .samples-daily-badge {
+  color: hsl(46 100% 80%);
+  background: hsl(44 96% 54% / .16);
+  box-shadow: 0 0 0 1px hsl(44 96% 64% / .42) inset;
 }
 html[data-theme="tet2027"] .fun-strip {
   background:

@@ -308,6 +308,7 @@
     wgWarning: $("#wg-warning"), wgWarningText: $("#wg-warning-text"),
     wgSwitchBmBtn: $("#wg-switch-bm-btn"), wgUploadFallbackBtn: $("#wg-upload-fallback-btn"),
     wgBookmarkletLink: $("#wg-bookmarklet-link"), wgCopyBmBtn: $("#wg-copy-bm-btn"),
+    samplesGrid: $("#samples-grid"), samplesDailyBadge: $("#samples-daily-badge"),
   };
 
   // ---------------- settings ----------------
@@ -444,11 +445,11 @@
     "⭐ Ngôi Sao Đỉnh Cây Thông: Mang đến cho bạn may mắn, năng lượng tích cực và thật nhiều niềm vui mới!",
     "🍬 Gậy Kẹo Ngọt Ngào: Chúc bạn cùng người thương có một mùa lễ hội ngọt ngào và đáng nhớ nhất!",
   ];
-  const RANDOM_PICKS = [
+  let RANDOM_PICKS = [
     {
       title: "Ngõ Vạn Gia · Tập 1: Một Sợi Mì, Ba Trăm Dặm (Bilibili)",
       url: "https://www.bilibili.com/video/BV1XDUJzSEvg",
-      thumbnail: "./assets/samples/bili-vangia.webp?v=2027ba",
+      thumbnail: "./assets/samples/bili-vangia.webp?v=2027bb",
       extractor: "Bilibili",
       voice: "auto", ai_voice: "ai_review",
       note: "Hoạt hình Trung siêu cuốn — thử chế độ Nam & Nữ tự phân vai!",
@@ -456,7 +457,7 @@
     {
       title: "Điệp Viên 327: Nhiệm Vụ Tiệm Cắt Tóc (YouTube)",
       url: "https://www.youtube.com/watch?v=mN0zPOpADL4",
-      thumbnail: "./assets/samples/yt-agent327.webp?v=2027ba",
+      thumbnail: "./assets/samples/yt-agent327.webp?v=2027bb",
       extractor: "YouTube",
       voice: "auto", ai_voice: "ai_review",
       note: "Phim hành động hài 3D cực mượt — dịch phim ảnh siêu tự nhiên!",
@@ -464,7 +465,7 @@
     {
       title: "Review Phim: Ngày Kinh Hoàng · The Day After Tomorrow (Douyin)",
       url: "https://www.douyin.com/video/7457561378014989577",
-      thumbnail: "./assets/samples/dy-dayafter.webp?v=2027ba",
+      thumbnail: "./assets/samples/dy-dayafter.webp?v=2027bb",
       extractor: "Douyin",
       voice: "ai", ai_voice: "ai_review",
       note: "Thử ngay giọng CapCut Review Phim Hot chuẩn điện ảnh!",
@@ -472,7 +473,7 @@
     {
       title: "Kiểu Tóc Phim Thần Tượng 2000 Biến Đâu Mất Rồi? (Bilibili)",
       url: "https://www.bilibili.com/video/BV1hFUszFEfo",
-      thumbnail: "./assets/samples/bili-phim2000.webp?v=2027ba",
+      thumbnail: "./assets/samples/bili-phim2000.webp?v=2027bb",
       extractor: "Bilibili",
       voice: "female", ai_voice: "capcut_sweet",
       note: "Bình luận phim siêu thú vị — hợp giọng Nữ Hoài My truyền cảm!",
@@ -480,7 +481,7 @@
     {
       title: "Sprite Fright · Hoạt Hình Kinh Dị Hài 80s (YouTube)",
       url: "https://www.youtube.com/watch?v=_cMxraX_5RE",
-      thumbnail: "./assets/samples/yt-sprite.webp?v=2027ba",
+      thumbnail: "./assets/samples/yt-sprite.webp?v=2027bb",
       extractor: "YouTube",
       voice: "auto", ai_voice: "ai_review",
       note: "Thoại tiếng Anh dồn dập — thuyết minh khớp khẩu hình từng nhân vật!",
@@ -488,7 +489,7 @@
     {
       title: "Review Phim Sci-Fi: Con Đường Tử Thần Vũ Trụ (Douyin)",
       url: "https://www.douyin.com/video/7531345827143470378",
-      thumbnail: "./assets/samples/dy-space.webp?v=2027ba",
+      thumbnail: "./assets/samples/dy-space.webp?v=2027bb",
       extractor: "Douyin",
       voice: "ai", ai_voice: "ai_review",
       note: "Khoa học viễn tưởng gay cấn — nghe giọng review cực đã tai!",
@@ -3720,8 +3721,163 @@
     btn.addEventListener("click", () => applyLiveVoiceChange({ dub_speed: btn.dataset.watchSpeed }));
   });
 
-  document.querySelectorAll(".sample-card, .sample-chip").forEach((card) => {
-    card.addEventListener("click", () => {
+  // ---------------- Video mẫu tự động làm mới mỗi ngày (00:00 giờ Việt Nam UTC+7) ----------------
+  const DAILY_SAMPLES_STORAGE_KEY = "dichphim_daily_samples_v1";
+  let dailySamplesLoadedDay = "";
+  let dailySamplesFetching = false;
+
+  function getVietnamDayInfo() {
+    const vn = new Date(Date.now() + 7 * 3600 * 1000);
+    const y = vn.getUTCFullYear();
+    const m = String(vn.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(vn.getUTCDate()).padStart(2, "0");
+    return { dayKey: `${y}-${m}-${d}`, shortLabel: `${d}/${m}` };
+  }
+
+  function updateDailySamplesBadge(shortLabel) {
+    if (!el.samplesDailyBadge) return;
+    const lbl = shortLabel || getVietnamDayInfo().shortLabel;
+    el.samplesDailyBadge.innerHTML = `<i></i>Hôm nay ${escapeHtml(lbl)} · Làm mới mỗi ngày`;
+  }
+
+  function resolveSampleThumbUrl(item) {
+    if (item && item.thumb_path && String(item.thumb_path).startsWith("/api/")) {
+      return api(item.thumb_path);
+    }
+    const raw = (item && (item.thumbnail || item.fallback_thumb)) || "";
+    if (raw.startsWith("./assets/")) return raw.includes("?") ? raw : `${raw}?v=2027bb`;
+    return normalizeThumbUrl(raw);
+  }
+
+  function renderDailySampleCards(items, meta = {}) {
+    if (!el.samplesGrid || !Array.isArray(items) || !items.length) return;
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (!it || !it.url) continue;
+      const thumbUrl = resolveSampleThumbUrl(it);
+      const fallbackRaw = it.fallback_thumb || "./assets/samples/bili-vangia.webp";
+      const fallbackUrl = fallbackRaw.includes("?") ? fallbackRaw : `${fallbackRaw}?v=2027bb`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "sample-card";
+      btn.dataset.url = it.url;
+      btn.dataset.title = it.title || it.url;
+      btn.dataset.extractor = it.platform || "Web";
+      btn.dataset.thumb = thumbUrl || fallbackUrl;
+
+      const wrap = document.createElement("span");
+      wrap.className = "sample-thumb-wrap";
+
+      const img = document.createElement("img");
+      img.className = "sample-thumb";
+      img.width = 480;
+      img.height = 270;
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.referrerPolicy = "no-referrer";
+      img.alt = it.title || "";
+      img.src = thumbUrl || fallbackUrl;
+      img.addEventListener("error", () => {
+        if (img.dataset.fallbackApplied) return;
+        img.dataset.fallbackApplied = "1";
+        img.src = fallbackUrl;
+        btn.dataset.thumb = fallbackUrl;
+      }, { once: true });
+
+      const badge = document.createElement("span");
+      badge.className = `sample-badge ${it.badge_cls || ""}`;
+      const dot = document.createElement("i");
+      dot.className = `pdot ${it.dot_cls || "pd-web"}`;
+      badge.append(dot, document.createTextNode(it.platform || "Video"));
+
+      const dur = document.createElement("span");
+      dur.className = "sample-dur";
+      dur.textContent = it.dur_text || "HD";
+
+      const play = document.createElement("span");
+      play.className = "sample-play";
+      play.setAttribute("aria-hidden", "true");
+      play.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>';
+
+      wrap.append(img, badge, dur, play);
+
+      const body = document.createElement("span");
+      body.className = "sample-body";
+      const titleEl = document.createElement("span");
+      titleEl.className = "sample-title";
+      titleEl.textContent = it.title || it.url;
+      const subEl = document.createElement("span");
+      subEl.className = "sample-sub";
+      subEl.textContent = it.sub || it.platform || "";
+      body.append(titleEl, subEl);
+
+      btn.append(wrap, body);
+      frag.append(btn);
+    }
+    el.samplesGrid.replaceChildren(frag);
+    updateDailySamplesBadge(meta.short_label);
+
+    // Đồng bộ luôn kho "Gợi ý phim ngẫu nhiên" theo 6 video mới của hôm nay
+    RANDOM_PICKS = items.map((it) => ({
+      title: `${it.title} (${it.platform || "Video"})`,
+      url: it.url,
+      thumbnail: resolveSampleThumbUrl(it),
+      extractor: it.platform || "Web",
+      voice: it.voice || "auto",
+      ai_voice: it.ai_voice || "ai_review",
+      note: it.note || "Video mẫu tự động làm mới hôm nay — chạm để dịch & thuyết minh ngay!",
+    }));
+  }
+
+  function hydrateDailySamplesFromStorage() {
+    const today = getVietnamDayInfo();
+    updateDailySamplesBadge(today.shortLabel);
+    try {
+      const cached = JSON.parse(localStorage.getItem(DAILY_SAMPLES_STORAGE_KEY) || "null");
+      if (cached && cached.day_key === today.dayKey && Array.isArray(cached.items) && cached.items.length >= 3) {
+        renderDailySampleCards(cached.items, cached);
+        dailySamplesLoadedDay = cached.day_key;
+        return true;
+      }
+    } catch { /* ignore */ }
+    return false;
+  }
+
+  async function loadDailySamples(force = false) {
+    const today = getVietnamDayInfo();
+    if (!force && dailySamplesLoadedDay === today.dayKey) return;
+    if (dailySamplesFetching) return;
+    dailySamplesFetching = true;
+    try {
+      await resolveApiBase();
+      const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const tid = ctl ? setTimeout(() => ctl.abort(), 14000) : null;
+      try {
+        const r = await fetch(api("/api/samples/daily"), { cache: "no-store", signal: ctl ? ctl.signal : undefined });
+        if (!r.ok) return;
+        const data = await r.json();
+        if (data && data.day_key && Array.isArray(data.items) && data.items.length >= 3) {
+          dailySamplesLoadedDay = data.day_key;
+          try {
+            localStorage.setItem(DAILY_SAMPLES_STORAGE_KEY, JSON.stringify(data));
+          } catch { /* ignore */ }
+          renderDailySampleCards(data.items, data);
+        }
+      } finally {
+        if (tid) clearTimeout(tid);
+      }
+    } catch {
+      /* Giữ nguyên mẫu dự phòng sẵn có nếu máy chủ đang ngủ */
+    } finally {
+      dailySamplesFetching = false;
+    }
+  }
+
+  if (el.samplesGrid) {
+    el.samplesGrid.addEventListener("click", (e) => {
+      const card = e.target && e.target.closest ? e.target.closest(".sample-card, .sample-chip") : null;
+      if (!card || !card.dataset.url) return;
       ensureAudioContext(true);
       const url = card.dataset.url;
       el.input.value = url;
@@ -3731,6 +3887,19 @@
         extractor: card.dataset.extractor || undefined,
       });
     });
+  }
+  hydrateDailySamplesFromStorage();
+  loadDailySamples();
+  // Tự động kiểm tra đổi ngày lúc 00:00 giờ Việt Nam (kể cả khi giữ tab mở qua đêm)
+  setInterval(() => {
+    if (!document.hidden && getVietnamDayInfo().dayKey !== dailySamplesLoadedDay) {
+      loadDailySamples(true);
+    }
+  }, 15 * 60 * 1000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && getVietnamDayInfo().dayKey !== dailySamplesLoadedDay) {
+      loadDailySamples(true);
+    }
   });
 
   // ---------------- health & Khu vực Quản trị Chủ sở hữu (chỉ Nguyễn Đình Quân mới mở khoá được) ----------------
@@ -3783,6 +3952,9 @@
       }
       backendOnline = true;
       clearTimeout(healthRetryTimer);
+      if (dailySamplesLoadedDay !== getVietnamDayInfo().dayKey) {
+        loadDailySamples();
+      }
 
       authProviders = h.auth_providers || h.settings?.auth_providers || { google: false, facebook: false };
       const srvMaxUpload = Number(h.max_upload_mb || h.settings?.max_upload_mb || 0);
