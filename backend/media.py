@@ -1124,12 +1124,13 @@ async def encode_mp3(
     bitrate: str = "48k",
     *,
     src_sr: int | None = None,
+    out_sr: int | None = None,
 ) -> None:
     """Xuất siêu tốc kênh âm thanh riêng (thuyết minh/nền/giọng gốc) ra MP3 bằng PyAV in-process (~4.4x nhanh hơn ffmpeg pipe)."""
     tmp = out_path.with_suffix(".mp3.tmp")
     in_mono = pcm.ndim == 1
     in_sr = int(src_sr or (VOICE_SR if in_mono else SR))
-    target_sr = VOICE_SR if mono else SR
+    target_sr = int(out_sr or (VOICE_SR if mono else SR))
     if _HAS_AV:
         try:
             async with get_cpu_sem():

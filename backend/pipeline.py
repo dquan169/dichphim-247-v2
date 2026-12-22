@@ -1343,7 +1343,8 @@ class Job:
                 self._consecutive_ai_fails = 0
                 if self.warning and n_lines > 0:
                     self.warning = None
-                self.log(f"Đoạn {i + 1}: {n_lines} câu thoại · {time.time() - t0:.1f}s")
+                t_detail = f" ({seg['timings']})" if seg.get("timings") else ""
+                self.log(f"Đoạn {i + 1}: {n_lines} câu thoại · {time.time() - t0:.1f}s{t_detail}")
             except Exception as e:
                 log.exception("segment %s failed", i)
                 seg["status"] = "failed"
@@ -1395,8 +1396,9 @@ class Job:
         # Luôn nén sẵn MP3 16k (~40KB, <20ms) khi có khoá Gemini/Groq để kể cả lúc vừa thoát cooldown ngắn vẫn gọi đám mây tức thì!
         need_ai_mp3 = (opts_snap.engine != "free") and (has_gemini or has_groq)
 
-        # Đọc 1 lượt duy nhất bằng PyAV: lấy v_start/a_start + giải mã PCM 44.1k & MP3 16k đã căn khớp sample-exact theo v_start
+        t_ext0 = time.time()
         audio, mp3, v_start, a_start = await media.extract_segment_audio(raw, need_ai_mp3=need_ai_mp3)
+        t_ext = time.time() - t_ext0
         av_shift = 0.0
         if a_start is not None and len(audio) > 0:
             diff = float(a_start - v_start)
@@ -1417,6 +1419,7 @@ class Job:
         if len(audio) == 0:
             audio = np.zeros((n, 2), np.float32)
 
+        t_ai0 = time.time()
         if audio_peak < 0.002:
             # Đoạn hoàn toàn im lặng (intro đen / chuyển cảnh / cuối phim): bỏ qua gọi AI tiết kiệm 2–4s!
             idle_eng = "gemini" if use_gemini else ("groq" if use_groq else "whisper")
@@ -1427,6 +1430,7 @@ class Job:
                 self.info.get("title"), engine=opts_snap.engine, pcm_stereo=audio,
                 trans_style=opts_snap.trans_style,
             )
+        t_ai = time.time() - t_ai0
         mp3 = b""
 
         if res.get("engine_detail"):
@@ -1499,6 +1503,8 @@ class Job:
         opts_snap = JobOptions(**asdict(self.opts))
         gen = self.voice_generation
         sig = opts_snap.voice_sig()
+        bg_mp3_sr = VSR if config._IS_RENDER else SR
+        bg_mp3_br = "48k" if config._IS_RENDER else "64k"
 
         if opts_snap.voice == "off" or not lines:
             # Đoạn chỉ có nhạc nền / đoạn hát nền (không có lời thoại) hoặc đang tắt giọng:
@@ -1508,11 +1514,15 @@ class Job:
             seg["has_embedded_bg"] = True
             seg["has_speech"] = False
             seg["voice_ver"] = gen
+            t_mux0 = time.time()
             await media.mux(raw, audio, out, start=v_start)
-            await media.encode_mp3(audio, self.out_dir / f"bg_{i:05d}.mp3", mono=False, bitrate="64k", src_sr=SR)
+            await media.encode_mp3(audio, self.out_dir / f"bg_{i:05d}.mp3", mono=False, bitrate=bg_mp3_br, src_sr=SR, out_sr=bg_mp3_sr)
+            t_mux = time.time() - t_mux0
+            seg["timings"] = f"đọc {t_ext:.1f}s · AI {t_ai:.1f}s · ghép {t_mux:.1f}s · {res.get('engine_detail') or res.get('engine') or ''}"
             del audio
             return len(lines)
 
+        t_tts0 = time.time()
         spans = [(l["start"], l["end"]) for l in lines]
         n_voice = max(1, int(round((n / SR) * VSR)))
         tts_task = self._render_voice_track(lines, dur, n_voice, opts_snap)
@@ -1549,6 +1559,7 @@ class Job:
             else:
                 bg = audio.copy()
                 orig_speech = np.zeros_like(audio)
+        t_tts = time.time() - t_tts0
 
         # Giải phóng mảng audio gốc (~4.5MB) ngay trước khi ghép luồng & nén MP3
         del audio
@@ -1574,9 +1585,10 @@ class Job:
             seg["voice_file"] = vf
 
         # Ghép trực tiếp âm thanh nền gốc (bg) vào seg_*.ts để phát phần cứng siêu bền trên iPhone (không bao giờ mất tiếng gốc!)
-        # rồi nén tuần tự từng kênh MP3 và giải phóng ngay mảng PCM để giữ đỉnh RAM cực thấp!
+        # rồi nén tuần tự từng kênh MP3 (bg dự phòng dùng 24kHz trên Render 0.1 vCPU để giảm 50% CPU nén) và giải phóng ngay mảng PCM!
+        t_mux0 = time.time()
         await media.mux(raw, bg, out, start=v_start)
-        await media.encode_mp3(bg, self.out_dir / f"bg_{i:05d}.mp3", mono=False, bitrate="64k", src_sr=SR)
+        await media.encode_mp3(bg, self.out_dir / f"bg_{i:05d}.mp3", mono=False, bitrate=bg_mp3_br, src_sr=SR, out_sr=bg_mp3_sr)
         del bg
         if has_speech:
             await media.encode_mp3(sp_mono, self.out_dir / f"speech_{i:05d}.mp3", mono=True, bitrate="48k", src_sr=SR)
@@ -1584,6 +1596,8 @@ class Job:
         if has_voice and vf:
             await media.encode_mp3(voice, self.out_dir / vf, mono=True, bitrate="48k", src_sr=VSR)
         del voice
+        t_mux = time.time() - t_mux0
+        seg["timings"] = f"đọc {t_ext:.1f}s · AI {t_ai:.1f}s · TTS+tách {t_tts:.1f}s · ghép {t_mux:.1f}s · {res.get('engine_detail') or res.get('engine') or ''}"
         return len(lines)
 
     # ---------- trạng thái cho frontend ----------

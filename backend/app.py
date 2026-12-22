@@ -356,6 +356,7 @@ async def health():
             "whisper_loaded": pool.get("whisper_loaded", False),
             "gemini_surfaces": pool.get("gemini_surfaces") or {},
             "gemini_dead_models": pool.get("gemini_dead_models") or [],
+            "gemini_model_errors": pool.get("gemini_model_errors") or {},
             "last_failover_reason": pool.get("last_failover_reason"),
             "sample_gemini_error": pool.get("sample_gemini_error"),
             "sample_groq_error": pool.get("sample_groq_error"),

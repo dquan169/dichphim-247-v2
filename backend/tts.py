@@ -861,7 +861,7 @@ async def _synth_mp3_bytes(
         return await _synth_gtts_mp3_bytes(clean, lang=lang)
 
     last_err = None
-    for attempt in range(3):
+    for attempt in range(2):
         try:
             async with _WS_SEM:
                 comm = edge_tts.Communicate(
@@ -869,8 +869,8 @@ async def _synth_mp3_bytes(
                     voice,
                     rate=f"{rate:+d}%",
                     pitch=f"{pitch_hz:+d}Hz",
-                    connect_timeout=12,
-                    receive_timeout=25,
+                    connect_timeout=5,
+                    receive_timeout=9,
                 )
                 buf = bytearray()
                 async for chunk in comm.stream():
@@ -881,7 +881,8 @@ async def _synth_mp3_bytes(
         except Exception as e:
             last_err = e
             log.warning("Edge TTS thử lại lần %d (%s): %s", attempt + 1, clean[:32], e)
-        await asyncio.sleep(0.55 * (attempt + 1))
+        if attempt == 0:
+            await asyncio.sleep(0.25)
 
     # Nếu giọng đa ngữ (Ava/Emma/Thalita/William...) lỗi trên câu tiếng Việt ngắn → thử ngay giọng bản địa chuẩn
     native_voice = VOICES.get(lang, VOICES["vi"])["female"]
@@ -893,8 +894,8 @@ async def _synth_mp3_bytes(
                     native_voice,
                     rate=f"{rate:+d}%",
                     pitch=f"{pitch_hz:+d}Hz",
-                    connect_timeout=12,
-                    receive_timeout=20,
+                    connect_timeout=5,
+                    receive_timeout=8,
                 )
                 buf = bytearray()
                 async for chunk in comm.stream():

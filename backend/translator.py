@@ -84,6 +84,7 @@ _gemini_key_cooldown: dict[str, float] = {}
 _gemini_model_dead: dict[tuple[str, str], float] = {}
 _gemini_pair_cooldown: dict[tuple[str, str], float] = {}
 _gemini_key_health: dict[str, dict] = {}
+_gemini_model_last_err: dict[str, str] = {}
 _gemini_rr_cursor: int = 0
 
 _GROQ_API_BASE = "https://api.groq.com/openai/v1"
@@ -119,30 +120,30 @@ _MT_CLIENT: httpx.AsyncClient | None = None
 
 GEMINI_MODEL_CHAIN = [
     "gemini-helium",
-    "gemini-3.5-flash",
-    "gemini-2.5-flash",
-    "gemini-4-hydrogen",
-    "gemini-4-neon",
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-3-flash-preview",
-    "gemini-3.7-flash",
+    "gemini-3.6-flash",
     "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-4-neon",
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite",
     "gemini-2.5-flash-lite",
 ]
 
 # Danh sách mô hình hoạt động chính thức trên Vertex AI Express Mode (khoá đầu AQ.)
 VERTEX_EXPRESS_MODEL_CHAIN = [
     "gemini-helium",
-    "gemini-3.5-flash",
-    "gemini-2.5-flash",
-    "gemini-4-hydrogen",
-    "gemini-4-neon",
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-3-flash-preview",
+    "gemini-3.6-flash",
     "gemini-3.8-flash",
     "gemini-3.7-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-4-neon",
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite",
     "gemini-2.5-flash-lite",
 ]
 
@@ -353,14 +354,11 @@ def _gemini_gen_config(
         cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=budget)
     elif "2.5-flash" in m and "lite" not in m:
         cfg["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
-    elif "helium" in m:
-        # Gemini Helium dùng thinking_level="LOW" để nghe-chép thoại & dịch sát nghĩa chuẩn xác
-        # (MINIMAL chỉ phù hợp tra cứu 1 sự kiện đơn giản và dễ làm giảm độ chính xác âm thanh đa phương thức)
+    elif any(k in m for k in ("helium", "gemini-4", "3.8-flash", "3.7-flash", "3.6-flash", "3.5-flash", "3-flash")):
+        # Mọi mô hình Gemini 3.x / 4.x / Helium đều đặt thinking_level="LOW":
+        # - Tránh mặc định HIGH gây chậm/timeout >8s trên 3.5/3.6/3.8/4.x Flash
+        # - Nâng 3.5-flash-lite từ MINIMAL lên LOW để nghe đúng tiếng Hoa & dịch tiếng Việt chuẩn nghĩa, hết từ vô nghĩa!
         cfg["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
-    elif any(k in m for k in ("3.8-flash", "3.7-flash", "gemini-4")):
-        # Gemini 4 Neon / Hydrogen mặc định HIGH và từ chối MINIMAL → dùng LOW là mức nhanh nhất hợp lệ
-        cfg["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
-    # Lưu ý: gemini-3.5-flash-lite / 3.1-flash-lite / 3.5-flash đã mặc định mức suy luận nhanh nhất nên không cần ép thinking_level tránh 400!
     return types.GenerateContentConfig(**cfg)
 
 _HALLUCINATION_RE_STRS = (
@@ -871,6 +869,7 @@ def get_ai_pool_status() -> dict:
             "gemini_keys": g_rows,
             "gemini_surfaces": surf_counts,
             "gemini_dead_models": dead_models,
+            "gemini_model_errors": dict(list(_gemini_model_last_err.items())[-12:]),
             "groq_total_keys": len(q_keys),
             "groq_ready_keys": q_ready,
             "groq_llm_ready_keys": q_llm_ready,
@@ -1209,9 +1208,9 @@ Audio clip length: {duration:.2f}s{f' (reference title only: "{title}" — NEVER
 CRITICAL ANTI-HALLUCINATION & ACCURACY RULES:
 1. LISTEN ONLY TO ACTUAL SPOKEN HUMAN WORDS IN THE AUDIO. NEVER guess, fabricate, or hallucinate dialogue from background music, horror/action sound effects, footsteps, breathing, ambient noise, silence, context, or the video title! If there are no clearly audible spoken words in the clip, return {{"language": "", "segments": []}}.
 2. Detect the ACTUAL spoken language from the voice in the audio (Vietnamese name in "language", e.g. Tiếng Trung, Tiếng Anh, Tiếng Nhật, Tiếng Hàn).
-3. Transcribe every clearly spoken dialogue/narration ("is_singing": false). Mark "is_singing": true ONLY for genuine melodic singing/song lyrics/chorus. NEVER output punctuation-only lines ("...", "…", ".").
+3. Transcribe EVERY clearly spoken dialogue/narration line with "is_singing": false — EVEN WHEN there is background music (BGM/OST) playing underneath the speaker! Set "is_singing": true ONLY when a vocalist is genuinely singing song lyrics with melody (no spoken dialogue). NEVER output punctuation-only lines ("...", "…", ".").
 4. Timestamps [start, end] as numbers in seconds within [0, {duration:.2f}], accurate to 0.05s, non-overlapping, chronological. Split pauses >0.35s into 1.0–3.8s clauses.
-5. STEP A: Write the EXACT verbatim spoken words in the original language into "text". STEP B: Translate ONLY the exact meaning of "text" faithfully and naturally into {tgt} in "translation" (100% faithful to every fact, subject, verb, name, and intent—never invent unrelated meaning).{cinema_rules}
+5. STEP A: Write the EXACT verbatim spoken words in the original language into "text" (pay close attention to phonetics and context — do not mishear common idioms). STEP B: Translate ONLY the exact meaning of "text" faithfully into natural, grammatically valid {tgt} using ONLY real standard words (never invent nonsensical syllables or gibberish; keep 100% faithful to every fact, subject, verb, name, and intent).{cinema_rules}
 6. Set speaker gender (male/female/unknown) and tone (normal/calm/excited/angry/sad/whisper/narrator).
 7. Return valid JSON: {{"language": "...", "segments": [{{"start": 0.0, "end": 1.5, "gender": "unknown", "tone": "normal", "is_singing": false, "text": "...", "translation": "..."}}]}}.
 Recent dialogue context (for pronoun/character consistency ONLY—never copy or invent lines from it):
@@ -1490,13 +1489,13 @@ async def _gemini_transcribe_translate(
     contents = [types.Part.from_bytes(data=audio_mp3, mime_type="audio/mpeg"),
                 _prompt(duration, target, context, title, trans_style=style)]
     has_groq = config.has_groq_key() and not groq_in_cooldown()
-    # Xoay vòng luân phiên (round-robin) + failover thông minh cho audio 8–12s:
-    # 8.5s đủ cho gemini-helium (thinking_level=LOW) nghe-dịch chuẩn xác không bị cắt oan giữa chừng,
-    # đồng thời tự chuyển model kế tiếp (gemini-3.5-flash / 2.5-flash) ngay sau 2 lần 503/timeout cùng model thay vì tụt sang Groq!
-    fast_timeout = max(4.0, min(14.0, float(os.getenv("GEMINI_KEY_TIMEOUT_S", "8.5") or "8.5")))
+    # Xoay vòng luân phiên (round-robin) + failover nhanh:
+    # - 6.5s đủ cho các model 3.6/3.8/Helium (thinking_level=LOW) trả lời nhanh gọn
+    # - Khi 1 model trả 503 ServerError (quá tải phía Google), lập tức nhảy sang model mạnh kế tiếp (3.6-flash / 3.8-flash) thay vì lặp lại model đang quá tải!
+    fast_timeout = max(4.0, min(14.0, float(os.getenv("GEMINI_KEY_TIMEOUT_S", "6.5") or "6.5")))
     max_attempts = min(len(candidates), max(6, len(keys)) if has_groq else max(10, len(keys) * 2))
-    deadline = time.time() + (26.0 if has_groq else 45.0)
-    per_req_cap = fast_timeout if has_groq else max(fast_timeout, 11.0)
+    deadline = time.time() + (20.0 if has_groq else 40.0)
+    per_req_cap = fast_timeout if has_groq else max(fast_timeout, 9.5)
 
     last = None
     tried = 0
@@ -1515,8 +1514,8 @@ async def _gemini_transcribe_translate(
         if now < _gemini_key_cooldown.get(fp, 0.0) or now < _gemini_model_dead.get((backend, model_name), 0.0) or now < _gemini_pair_cooldown.get((fp, model_name), 0.0):
             continue
         tried += 1
-        # 2 lượt đầu dùng fast_timeout (mặc định 8.5s); từ lượt 3 nới nhẹ lên 11.5s cho đoạn thoại dày
-        attempt_cap = fast_timeout if tried <= 2 else min(11.5 if has_groq else 16.0, max(fast_timeout + 2.5, per_req_cap))
+        # 2 lượt đầu dùng fast_timeout (mặc định 6.5s); từ lượt 3 nới nhẹ lên 8.5s cho đoạn thoại dày
+        attempt_cap = fast_timeout if tried <= 2 else min(8.5 if has_groq else 14.0, max(fast_timeout + 2.0, per_req_cap))
         req_timeout = min(attempt_cap, max(4.0, deadline - now))
         try:
             resp, used_model, used_surface = await _gemini_generate_with_surface_retry(
@@ -1595,6 +1594,7 @@ async def _gemini_transcribe_translate(
             data["engine_detail"] = f"Gemini key #{key_idx + 1} · {used_model}"
             _record_key_ok(_gemini_key_health, fp, used_model)
             with _pool_lock:
+                _gemini_model_last_err[used_model] = "OK"
                 if _ai_stats["last_engine"] == "groq":
                     _ai_stats["gemini_recoveries"] += 1
                 _ai_stats["last_engine"] = "gemini"
@@ -1607,16 +1607,22 @@ async def _gemini_transcribe_translate(
         except errors.ClientError as e:
             last = e
             reason = _handle_gemini_client_error(e, key_idx, key, fp, model_name)
+            with _pool_lock:
+                _gemini_model_last_err[model_name] = f"HTTP {e.code} ({reason})"
             if reason == "tier_skip":
                 tier_skipped_models[model_name] = tier_skipped_models.get(model_name, 0) + 1
             continue
         except (errors.ServerError, asyncio.TimeoutError, json.JSONDecodeError, GeminiError, Exception) as e:
             last = e
-            if isinstance(e, (errors.ServerError, asyncio.TimeoutError)):
+            if isinstance(e, errors.ServerError):
+                # 503 quá tải thường xảy ra trên toàn endpoint của model đó → nhảy thẳng sang model kế tiếp ngay lập tức!
+                model_transient_fails[model_name] = 2
+            elif isinstance(e, asyncio.TimeoutError):
                 model_transient_fails[model_name] = model_transient_fails.get(model_name, 0) + 1
             # Chỉ tạm nghỉ ngắn ở cấp cặp (key, model) để key tự hồi phục nhanh (giữ đủ 10/10 ready) và xoay ngay sang key/model kế tiếp!
             cool_s = 12.0 if isinstance(e, asyncio.TimeoutError) else (15.0 if isinstance(e, (GeminiError, errors.ServerError)) else 20.0)
             with _pool_lock:
+                _gemini_model_last_err[model_name] = f"{type(e).__name__} ({getattr(e, 'code', '') or f'>{req_timeout:.1f}s'})"
                 _gemini_pair_cooldown[(fp, model_name)] = time.time() + cool_s
                 _ai_stats["gemini_rotations"] += 1
             _record_key_err(_gemini_key_health, fp, getattr(e, "code", None), f"Tạm bận: {type(e).__name__}")
