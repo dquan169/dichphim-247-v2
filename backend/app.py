@@ -1373,6 +1373,22 @@ async def media_file(job_id: str, name: str):
     if j is not None:
         j.last_access = now
     path = config.DATA_DIR / job_id / "out" / name
+    if not path.exists() and name.startswith("bg_") and name.endswith(".mp3"):
+        # Trên Render, bg_*.mp3 được tách lười theo nhu cầu trực tiếp từ seg_*.ts (đã chứa sẵn kênh nền bg) để không tốn CPU cho 99% lượt xem!
+        seg_ts = path.parent / f"seg_{name[3:-4]}.ts"
+        if seg_ts.exists():
+            tmp_mp3 = path.with_suffix(".mp3.tmp")
+            try:
+                async with media.get_cpu_sem():
+                    await media.run([
+                        "ffmpeg", "-v", "error", "-y", "-i", str(seg_ts),
+                        "-vn", "-c:a", "libmp3lame", "-b:a", "48k", "-ac", "2", "-ar", "24000",
+                        "-compression_level", "9", "-threads", "1", "-f", "mp3", str(tmp_mp3),
+                    ], timeout=25)
+                if tmp_mp3.exists():
+                    tmp_mp3.replace(path)
+            except Exception:
+                tmp_mp3.unlink(missing_ok=True)
     if not path.exists():
         raise HTTPException(404)
     try:

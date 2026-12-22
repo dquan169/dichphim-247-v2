@@ -82,6 +82,7 @@ _gemini_key_surface: dict[str, str] = {}
 _aq_default_surface: str = "vertex"
 _gemini_key_cooldown: dict[str, float] = {}
 _gemini_model_dead: dict[tuple[str, str], float] = {}
+_gemini_model_cooldown: dict[tuple[str, str], float] = {}
 _gemini_pair_cooldown: dict[tuple[str, str], float] = {}
 _gemini_key_health: dict[str, dict] = {}
 _gemini_model_last_err: dict[str, str] = {}
@@ -120,30 +121,30 @@ _MT_CLIENT: httpx.AsyncClient | None = None
 
 GEMINI_MODEL_CHAIN = [
     "gemini-helium",
+    "gemini-3.5-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
     "gemini-3.6-flash",
     "gemini-3.8-flash",
     "gemini-3.7-flash",
-    "gemini-4-hydrogen",
-    "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-4-neon",
     "gemini-3-flash-preview",
     "gemini-3.1-flash-lite",
+    "gemini-4-neon",
     "gemini-2.5-flash-lite",
 ]
 
 # Danh sách mô hình hoạt động chính thức trên Vertex AI Express Mode (khoá đầu AQ.)
 VERTEX_EXPRESS_MODEL_CHAIN = [
     "gemini-helium",
+    "gemini-3.5-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
     "gemini-3.6-flash",
     "gemini-3.8-flash",
     "gemini-3.7-flash",
-    "gemini-4-hydrogen",
-    "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-4-neon",
     "gemini-3-flash-preview",
     "gemini-3.1-flash-lite",
+    "gemini-4-neon",
     "gemini-2.5-flash-lite",
 ]
 
@@ -553,6 +554,8 @@ def reset_cooldown() -> None:
     with _pool_lock:
         _gemini_key_cooldown.clear()
         _gemini_model_dead.clear()
+        _gemini_model_cooldown.clear()
+        _gemini_model_last_err.clear()
         _gemini_pair_cooldown.clear()
         _gemini_key_surface.clear()
         _aq_default_surface = "vertex"
@@ -597,7 +600,11 @@ def _ordered_gemini_models(now: float | None = None, *, backend: str = "aistudio
             ordered = list(VERTEX_EXPRESS_MODEL_CHAIN)
     else:
         ordered = [preferred] + [m for m in GEMINI_MODEL_CHAIN if m != preferred]
-    return [m for m in ordered if t >= _gemini_model_dead.get((backend, m), 0.0)]
+    live = [m for m in ordered if t >= _gemini_model_dead.get((backend, m), 0.0)]
+    ready = [m for m in live if t >= _gemini_model_cooldown.get((backend, m), 0.0)]
+    if ready:
+        return ready
+    return sorted(live, key=lambda m: _gemini_model_cooldown.get((backend, m), 0.0))
 
 
 def _candidate_gemini_models() -> list[str]:
@@ -858,6 +865,7 @@ def get_ai_pool_status() -> dict:
             knd = str(r.get("kind") or "aistudio")
             surf_counts[knd] = surf_counts.get(knd, 0) + 1
         dead_models = [f"{b}:{m}" for (b, m), exp in _gemini_model_dead.items() if now < exp][:12]
+        cooling_models = [f"{b}:{m}({int(round(exp - now))}s)" for (b, m), exp in _gemini_model_cooldown.items() if now < exp][:12]
         sample_g_err = next((_scrub_secret_text(r.get("last_error")) for r in g_rows if r.get("last_error")), None)
         sample_q_err = next((_scrub_secret_text(r.get("last_error")) for r in q_rows if r.get("last_error")), None)
 
@@ -869,6 +877,7 @@ def get_ai_pool_status() -> dict:
             "gemini_keys": g_rows,
             "gemini_surfaces": surf_counts,
             "gemini_dead_models": dead_models,
+            "gemini_cooling_models": cooling_models,
             "gemini_model_errors": dict(list(_gemini_model_last_err.items())[-12:]),
             "groq_total_keys": len(q_keys),
             "groq_ready_keys": q_ready,
@@ -1396,9 +1405,9 @@ def _handle_gemini_client_error(e: errors.ClientError, key_idx: int, key: str, f
         with _pool_lock:
             _gemini_pair_cooldown[(fp, model_name)] = now + 3600.0
             _ai_stats["gemini_rotations"] += 1
-        _record_key_err(_gemini_key_health, fp, e.code, f"{model_name} cần bậc trả phí → chuyển gemini-helium")
+        _record_key_err(_gemini_key_health, fp, e.code, f"{model_name} cần bậc trả phí → chuyển mô hình kế tiếp")
         log.info(
-            "Khoá Gemini %s [%s] là bậc miễn phí nên không mở %s (%s) → chuyển mượt sang gemini-helium",
+            "Khoá Gemini %s [%s] là bậc miễn phí nên không mở %s (%s) → chuyển mượt sang mô hình kế tiếp",
             tag, backend, model_name, e.code,
         )
         return "tier_skip"
@@ -1489,13 +1498,18 @@ async def _gemini_transcribe_translate(
     contents = [types.Part.from_bytes(data=audio_mp3, mime_type="audio/mpeg"),
                 _prompt(duration, target, context, title, trans_style=style)]
     has_groq = config.has_groq_key() and not groq_in_cooldown()
-    # Xoay vòng luân phiên (round-robin) + failover nhanh:
-    # - 6.5s đủ cho các model 3.6/3.8/Helium (thinking_level=LOW) trả lời nhanh gọn
-    # - Khi 1 model trả 503 ServerError (quá tải phía Google), lập tức nhảy sang model mạnh kế tiếp (3.6-flash / 3.8-flash) thay vì lặp lại model đang quá tải!
-    fast_timeout = max(4.0, min(14.0, float(os.getenv("GEMINI_KEY_TIMEOUT_S", "6.5") or "6.5")))
-    max_attempts = min(len(candidates), max(6, len(keys)) if has_groq else max(10, len(keys) * 2))
-    deadline = time.time() + (20.0 if has_groq else 40.0)
+    # Xoay vòng luân phiên (round-robin) + failover nhanh kèm ghi nhớ cooldown cấp mô hình (_gemini_model_cooldown):
+    # - 6.0s đủ cho Gemini (thinking_level=LOW) phản hồi sắc nét
+    # - Khi 1 mô hình bị 429 tier_skip (cần trả phí), 503 ServerError (quá tải) hoặc 2× Timeout → bỏ qua toàn cục trên mọi đoạn kế tiếp!
+    fast_timeout = max(4.0, min(14.0, float(os.getenv("GEMINI_KEY_TIMEOUT_S", "6.0") or "6.0")))
+    max_attempts = min(len(candidates), max(10, len(keys) + 2) if has_groq else max(12, len(keys) * 2))
+    deadline = time.time() + (22.0 if has_groq else 40.0)
     per_req_cap = fast_timeout if has_groq else max(fast_timeout, 9.5)
+    t_init = time.time()
+    skip_cooled = has_groq or any(
+        t_init >= _gemini_model_cooldown.get((_gemini_backend_for_key(k), m), 0.0)
+        for _, k, _, m in candidates
+    )
 
     last = None
     tried = 0
@@ -1510,11 +1524,16 @@ async def _gemini_transcribe_translate(
         if model_transient_fails.get(model_name, 0) >= 2:
             continue
         backend = _gemini_backend_for_key(key)
-        # Bỏ qua nếu một luồng song song khác vừa đưa cặp/key/model này vào cooldown
-        if now < _gemini_key_cooldown.get(fp, 0.0) or now < _gemini_model_dead.get((backend, model_name), 0.0) or now < _gemini_pair_cooldown.get((fp, model_name), 0.0):
+        # Bỏ qua ngay nếu một luồng song song khác vừa đưa khoá/mô hình này vào cooldown
+        if (
+            now < _gemini_key_cooldown.get(fp, 0.0)
+            or now < _gemini_model_dead.get((backend, model_name), 0.0)
+            or (skip_cooled and now < _gemini_model_cooldown.get((backend, model_name), 0.0))
+            or now < _gemini_pair_cooldown.get((fp, model_name), 0.0)
+        ):
             continue
         tried += 1
-        # 2 lượt đầu dùng fast_timeout (mặc định 6.5s); từ lượt 3 nới nhẹ lên 8.5s cho đoạn thoại dày
+        # 2 lượt đầu dùng fast_timeout (mặc định 6.0s); từ lượt 3 nới nhẹ lên 8.5s cho đoạn thoại dày
         attempt_cap = fast_timeout if tried <= 2 else min(8.5 if has_groq else 14.0, max(fast_timeout + 2.0, per_req_cap))
         req_timeout = min(attempt_cap, max(4.0, deadline - now))
         try:
@@ -1595,6 +1614,7 @@ async def _gemini_transcribe_translate(
             _record_key_ok(_gemini_key_health, fp, used_model)
             with _pool_lock:
                 _gemini_model_last_err[used_model] = "OK"
+                _gemini_model_cooldown.pop((used_surface, used_model), None)
                 if _ai_stats["last_engine"] == "groq":
                     _ai_stats["gemini_recoveries"] += 1
                 _ai_stats["last_engine"] = "gemini"
@@ -1611,19 +1631,34 @@ async def _gemini_transcribe_translate(
                 _gemini_model_last_err[model_name] = f"HTTP {e.code} ({reason})"
             if reason == "tier_skip":
                 tier_skipped_models[model_name] = tier_skipped_models.get(model_name, 0) + 1
+                if tier_skipped_models[model_name] >= 2:
+                    with _pool_lock:
+                        _gemini_model_cooldown[(backend, model_name)] = max(
+                            _gemini_model_cooldown.get((backend, model_name), 0.0),
+                            time.time() + 600.0,
+                        )
             continue
         except (errors.ServerError, asyncio.TimeoutError, json.JSONDecodeError, GeminiError, Exception) as e:
             last = e
+            model_cool_s = 0.0
             if isinstance(e, errors.ServerError):
-                # 503 quá tải thường xảy ra trên toàn endpoint của model đó → nhảy thẳng sang model kế tiếp ngay lập tức!
+                # 503 quá tải xảy ra trên toàn endpoint của model đó → bỏ qua toàn cục 120s để các đoạn sau không mất thời gian thử lại!
                 model_transient_fails[model_name] = 2
+                model_cool_s = 120.0
             elif isinstance(e, asyncio.TimeoutError):
                 model_transient_fails[model_name] = model_transient_fails.get(model_name, 0) + 1
+                if model_transient_fails[model_name] >= 2:
+                    model_cool_s = 90.0
             # Chỉ tạm nghỉ ngắn ở cấp cặp (key, model) để key tự hồi phục nhanh (giữ đủ 10/10 ready) và xoay ngay sang key/model kế tiếp!
             cool_s = 12.0 if isinstance(e, asyncio.TimeoutError) else (15.0 if isinstance(e, (GeminiError, errors.ServerError)) else 20.0)
             with _pool_lock:
                 _gemini_model_last_err[model_name] = f"{type(e).__name__} ({getattr(e, 'code', '') or f'>{req_timeout:.1f}s'})"
                 _gemini_pair_cooldown[(fp, model_name)] = time.time() + cool_s
+                if model_cool_s > 0.0:
+                    _gemini_model_cooldown[(backend, model_name)] = max(
+                        _gemini_model_cooldown.get((backend, model_name), 0.0),
+                        time.time() + model_cool_s,
+                    )
                 _ai_stats["gemini_rotations"] += 1
             _record_key_err(_gemini_key_health, fp, getattr(e, "code", None), f"Tạm bận: {type(e).__name__}")
             log.warning("Gemini %s · %s quá %.1fs / tạm bận (%s) → chuyển ngay sang key/model kế tiếp", _key_tag(key_idx, key), model_name, req_timeout, type(e).__name__)
@@ -1802,13 +1837,18 @@ Recent dialogue context (for pronoun/character consistency ONLY—never copy or 
         if tier_skipped_models.get(model_name, 0) >= 2:
             continue
         backend = _gemini_backend_for_key(key)
-        if now < _gemini_key_cooldown.get(fp, 0.0) or now < _gemini_model_dead.get((backend, model_name), 0.0) or now < _gemini_pair_cooldown.get((fp, model_name), 0.0):
+        if (
+            now < _gemini_key_cooldown.get(fp, 0.0)
+            or now < _gemini_model_dead.get((backend, model_name), 0.0)
+            or now < _gemini_model_cooldown.get((backend, model_name), 0.0)
+            or now < _gemini_pair_cooldown.get((fp, model_name), 0.0)
+        ):
             continue
         tried += 1
         req_timeout = min(40.0, max(10.0, deadline - now))
 
         try:
-            resp, used_model, _ = await _gemini_generate_with_surface_retry(
+            resp, used_model, used_surface = await _gemini_generate_with_surface_retry(
                 key_idx, key, fp, model_name, backend, contents, req_timeout, deadline, 40.0,
             )
             raw_text = _extract_gemini_text_or_raise(resp, used_model)
@@ -1899,6 +1939,8 @@ Recent dialogue context (for pronoun/character consistency ONLY—never copy or 
             lang_label = VI_LANG_LABELS.get(lang_val.lower(), lang_val) if lang_val else ""
             _record_key_ok(_gemini_key_health, fp, used_model)
             with _pool_lock:
+                _gemini_model_last_err[used_model] = "OK"
+                _gemini_model_cooldown.pop((used_surface, used_model), None)
                 _ai_stats["last_engine"] = "gemini"
                 _ai_stats["last_model"] = used_model
                 _ai_stats["last_key_tag"] = _key_tag(key_idx, key)
@@ -1912,14 +1954,28 @@ Recent dialogue context (for pronoun/character consistency ONLY—never copy or 
         except errors.ClientError as e:
             last = e
             reason = _handle_gemini_client_error(e, key_idx, key, fp, model_name)
+            with _pool_lock:
+                _gemini_model_last_err[model_name] = f"HTTP {e.code} ({reason})"
             if reason == "tier_skip":
                 tier_skipped_models[model_name] = tier_skipped_models.get(model_name, 0) + 1
+                if tier_skipped_models[model_name] >= 2:
+                    with _pool_lock:
+                        _gemini_model_cooldown[(backend, model_name)] = max(
+                            _gemini_model_cooldown.get((backend, model_name), 0.0),
+                            time.time() + 600.0,
+                        )
             continue
         except (errors.ServerError, asyncio.TimeoutError, json.JSONDecodeError, GeminiError, Exception) as e:
             last = e
             cool_s = 15.0 if isinstance(e, GeminiError) else (35.0 if isinstance(e, asyncio.TimeoutError) else 60.0)
             with _pool_lock:
+                _gemini_model_last_err[model_name] = f"{type(e).__name__} ({getattr(e, 'code', '') or f'>{req_timeout:.1f}s'})"
                 _gemini_pair_cooldown[(fp, model_name)] = time.time() + cool_s
+                if isinstance(e, errors.ServerError):
+                    _gemini_model_cooldown[(backend, model_name)] = max(
+                        _gemini_model_cooldown.get((backend, model_name), 0.0),
+                        time.time() + 120.0,
+                    )
                 _ai_stats["gemini_rotations"] += 1
             _record_key_err(_gemini_key_health, fp, getattr(e, "code", None), f"Tạm bận: {type(e).__name__}")
             log.warning("Gemini YouTube %s · %s tạm bận (%s) → xoay key/model kế tiếp", _key_tag(key_idx, key), model_name, e)
@@ -2963,11 +3019,12 @@ async def _groq_whisper_transcribe(
             if comp_r_val is not None and comp_r_val > 2.0:
                 continue
         else:
-            if nsp > 0.72 or (nsp > 0.58 and rms_check < 0.020 and word_len <= 5) or (nsp > 0.65 and word_len <= 2):
+            # Chế độ dịch bình thường: nới ngưỡng CJK/hoạt hình (chữ Hán UTF-8 có compression_ratio tự nhiên cao hơn tiếng Anh) để không xoá mất thoại thật!
+            if nsp > 0.85 or (nsp > 0.70 and rms_check < 0.016 and word_len <= 4) or (nsp > 0.78 and word_len <= 2):
                 continue
-            if comp_r_val is not None and comp_r_val > 2.25:
+            if comp_r_val is not None and comp_r_val > 2.8:
                 continue
-            if avg_lp_val is not None and (avg_lp_val < -1.25 or (avg_lp_val < -0.95 and nsp > 0.35)):
+            if avg_lp_val is not None and (avg_lp_val < -1.50 or (avg_lp_val < -1.15 and nsp > 0.55)):
                 continue
         if _is_hallucination(txt, rms_check, nsp):
             continue
